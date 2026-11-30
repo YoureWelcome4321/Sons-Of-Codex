@@ -1,0 +1,78 @@
+import json
+
+from .resources import POOL, estimate, vm_quantities
+from .validation import ValidationError, date_field, integer, text
+
+AUTHOR = "demo-author"
+
+
+def draft_fields(data):
+    category = data.get("category")
+    if category not in ("vm", "equipment", "software"):
+        raise ValidationError("Выберите категорию заявки.")
+    title = text(data, "title", "Что нужно", 120)
+    justification = text(data, "justification", "Обоснование", 1000)
+    year = integer(data, "year", "Год планирования", 2000, 2100)
+    if category == "vm":
+        starts = date_field(data, "starts_on", "Начало проекта")
+        ends = date_field(data, "ends_on", "Окончание проекта")
+        if ends < starts:
+            raise ValidationError("Окончание проекта должно быть не раньше начала.")
+        details = {**vm_quantities(data), "pool_id": POOL,
+                   "starts_on": starts.isoformat(), "ends_on": ends.isoformat()}
+    else:
+        details = {
+            "quantity": integer(data, "quantity", "Количество", 1, 100_000),
+            "quarter": integer(data, "quarter", "Квартал", 1, 4),
+            "recipients": text(data, "recipients", "Получатели", 1000, optional=True),
+        }
+        if category == "software":
+            action = data.get("software_action")
+            if action not in ("purchase", "renew"):
+                raise ValidationError("Выберите закупку или продление.")
+            details["software_action"] = action
+    return category, title, justification, year, details
+
+
+def create_draft(db, data):
+    category, title, justification, year, details = draft_fields(data)
+    if category == "vm":
+        quote = estimate(db, details, year)
+        tariff_id = quote["tariff"]["id"] if quote["tariff"] else None
+        total = quote["total_kopecks"]
+    else:
+        tariff_id, total = None, None
+    request_id = db.execute(
+        """INSERT INTO requests (author_id, department_id, category, status)
+           SELECT id, department_id, ?, 'draft' FROM users WHERE id = ?""",
+        (category, AUTHOR),
+    ).lastrowid
+    db.execute(
+        """INSERT INTO request_revisions (
+               request_id, revision, title, justification, planning_year,
+               category_data, tariff_set_id, estimate_kopecks, author_id
+           ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)""",
+        (request_id, title, justification, year, json.dumps(details, ensure_ascii=False), tariff_id, total, AUTHOR),
+    )
+    db.execute(
+        """INSERT INTO request_events (request_id, revision, actor_id, action, to_status)
+           VALUES (?, 1, ?, 'created', 'draft')""", (request_id, AUTHOR),
+    )
+    return {"id": request_id, "status": "draft", "total_kopecks": total}
+
+
+def read_draft(db, request_id):
+    row = db.execute(
+        """SELECT r.id, r.category, r.status, v.title, v.justification, v.planning_year,
+                  v.category_data, v.tariff_set_id, v.estimate_kopecks
+           FROM requests r
+           JOIN request_revisions v ON v.request_id = r.id
+           WHERE r.id = ? AND r.author_id = ?
+           ORDER BY v.revision DESC LIMIT 1""",
+        (request_id, AUTHOR),
+    ).fetchone()
+    if row is None:
+        return None
+    draft = dict(row)
+    draft["category_data"] = json.loads(draft["category_data"])
+    return draft
