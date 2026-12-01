@@ -3,6 +3,9 @@ import json
 from .resources import POOL, estimate, vm_quantities
 from .validation import ValidationError, date_field, integer, text
 
+DEMO_EXCEPTIONS = {"equipment": ("macbook", "макбук"), "software": ("figma", "фигма")}
+
+
 def draft_fields(data):
     category = data.get("category")
     if category not in ("vm", "equipment", "software"):
@@ -23,6 +26,14 @@ def draft_fields(data):
             "quarter": integer(data, "quarter", "Квартал", 1, 4),
             "recipients": text(data, "recipients", "Получатели", 1000, optional=True),
         }
+        mode = data.get("procurement_type", "standard")
+        if mode not in ("standard", "exception"):
+            raise ValidationError("Выберите порядок закупки.", field="procurement_type")
+        if mode == "standard" and any(name in title.casefold() for name in DEMO_EXCEPTIONS[category]):
+            raise ValidationError("Для этой позиции выберите закупку как исключение.", field="procurement_type")
+        if mode == "exception":
+            details["procurement_type"] = mode
+            details["exception_reason"] = text(data, "exception_reason", "Обоснование исключения", 1000)
         if category == "software":
             action = data.get("software_action")
             if action not in ("purchase", "renew"):

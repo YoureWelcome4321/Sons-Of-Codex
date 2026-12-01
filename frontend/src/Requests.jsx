@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Plus, RefreshCw, UserRound } from 'lucide-react';
 
 import Intro from './Intro.jsx';
+import { Field, validateFields } from './FormFields.jsx';
 import RequestForm from './RequestForm.jsx';
 import { numericValue, postJson } from './api.js';
 import { actionLabels, categoryIcons, categoryLabels, eventLabels, price, resources, roleLabels, statusLabels } from './labels.js';
@@ -24,13 +25,17 @@ const dateTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyl
 const commentActions = ['return', 'reject', 'cancel'];
 const stages = ['Подача', 'Согласование', 'Утверждение', 'Исполнение', 'Закрытие'];
 const stageByStatus = { draft: 0, review: 1, revision: 0, approval: 2, approved: 3, in_progress: 3, fulfilled: 4, closed: 5 };
+const exceptionStages = ['Подача', 'Решение по исключению', 'Исполнение', 'Закрытие'];
+const exceptionStageByStatus = { draft: 0, revision: 0, approval: 1, approved: 2, in_progress: 2, fulfilled: 3, closed: 4 };
+const moscowDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' });
 
 function dateLabel(value) {
   return value.split('-').reverse().join('.');
 }
 
-function Status({ value }) {
-  return <span className={`status-tag status-${value}`}>{statusLabels[value]}</span>;
+function Status({ value, exception }) {
+  const label = exception && value === 'approval' ? 'На рассмотрении исключения' : statusLabels[value];
+  return <span className={`status-tag status-${value}`}>{label}</span>;
 }
 
 function LoadState({ state }) {
@@ -89,10 +94,11 @@ export function RequestList({ view, user, role }) {
                           <span className="table-note request-number">№{request.id} · {categoryLabels[request.category]}</span>
                           <span className="request-name">{request.title} <ArrowUpRight size={14} aria-hidden="true" /></span>
                           <span className="table-note">{request.department}</span>
+                          {request.is_exception ? <span className="table-note exception-note">Закупка как исключение</span> : null}
                         </span>
                       </a>
                     </th>
-                    <td data-label="Статус"><Status value={request.status} /></td>
+                    <td data-label="Статус"><Status value={request.status} exception={request.is_exception} /></td>
                     <td data-label="Ответственный">{request.responsible_name ?? '—'}</td>
                     <td data-label="Оценка">{price(request.estimate_kopecks, request.tariff_period)}</td>
                   </motion.tr>
@@ -106,16 +112,18 @@ export function RequestList({ view, user, role }) {
   );
 }
 
-function RequestProgress({ status }) {
-  const activeStage = stageByStatus[status];
+function RequestProgress({ status, exception }) {
+  const labels = exception ? exceptionStages : stages;
+  const activeStage = (exception ? exceptionStageByStatus : stageByStatus)[status];
   if (activeStage === undefined) return null;
+  const lastStep = labels.length - 1;
   return (
-    <div className="panel request-progress">
+    <div className="panel request-progress" style={{ '--stage-count': labels.length, '--stage-inset': 1 / (2 * labels.length) }}>
       <div className="progress-track" aria-hidden="true">
-        <motion.span initial={false} animate={{ scaleX: Math.min(activeStage, 4) / 4 }} />
+        <motion.span initial={false} animate={{ scaleX: Math.min(activeStage, lastStep) / lastStep }} />
       </div>
       <ol aria-label="Этапы заявки">
-        {stages.map((label, index) => (
+        {labels.map((label, index) => (
           <li key={label} aria-current={index === activeStage ? 'step' : undefined}
             className={index < activeStage ? 'stage-completed' : undefined}>
             <span className="stage-dot" aria-hidden="true">{index < activeStage ? <Check size={14} /> : <i />}</span>
@@ -144,6 +152,7 @@ function Revision({ category, data }) {
     items.push(['Квартал', details.quarter]);
     if (category === 'software') items.push(['Вид запроса', details.software_action === 'renew' ? 'Продление' : 'Закупка']);
     if (details.recipients) items.push(['Получатели', details.recipients]);
+    if (details.procurement_type === 'exception') items.push(['Обоснование исключения', details.exception_reason]);
   }
   return <Details items={[
     ['Год планирования', data.planning_year], ...items,
@@ -186,7 +195,7 @@ function History({ card }) {
       <h2>История заявки</h2>
       <ol className="timeline">
         {card.events.map((event) => <motion.li key={event.id} initial={{ opacity: 0, x: -5 }} animate={{ opacity: 1, x: 0 }}>
-          <strong>{eventLabels[event.action]}</strong><Status value={event.to_status} />
+          <strong>{eventLabels[event.action]}</strong><Status value={event.to_status} exception={card.is_exception} />
           <p className="subtle">{dateTime.format(new Date(event.created_at.replace(' ', 'T') + 'Z'))} · {event.actor_name}
             {event.actor_role && ` · ${roleLabels[event.actor_role]}`} · версия {event.revision}</p>
           {event.comment && <p>{event.comment}</p>}
@@ -203,29 +212,67 @@ function History({ card }) {
   );
 }
 
-function ActionForm({ action, card, busy, onCancel, onConfirm }) {
+function ActionForm({ action, card, busy, error, onClearError, onCancel, onConfirm }) {
   const details = card.revisions[0].category_data;
+  const formRef = useRef(null);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const fieldWithServerError = error?.payload?.field;
+  const actualFields = quantities(card.category);
+  const today = moscowDate.format(new Date());
+
+  useEffect(() => {
+    if (fieldWithServerError) formRef.current?.elements.namedItem(fieldWithServerError)?.focus();
+  }, [fieldWithServerError]);
+
+  function bind(name) {
+    return {
+      name, id: `action-${name}`,
+      error: fieldErrors[name] ?? (fieldWithServerError === name ? error.message : undefined),
+    };
+  }
+
+  function clearField(event) {
+    const { name } = event.target;
+    if (fieldErrors[name]) {
+      setFieldErrors((current) => ({ ...current, [name]: undefined }));
+    }
+    if (fieldWithServerError === name) onClearError();
+  }
+
   function submit(event) {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget));
+    if (busy) return;
+    const form = event.currentTarget;
+    const data = Object.fromEntries(new FormData(form));
+    const errors = validateFields(form);
     if (action === 'fulfill') {
-      for (const [key] of quantities(card.category)) data[key] = numericValue(data[key]);
-      onConfirm(action, { fulfillment: data });
-    } else {
-      onConfirm(action, { comment: data.comment });
+      if (data.delivered_on > today) errors.delivered_on = 'Дата исполнения не может быть позже сегодняшней.';
+      for (const [key] of actualFields) {
+        data[key] = numericValue(data[key]);
+        if (!errors[key] && data[key] !== details[key]) errors[key] = 'Укажите утверждённый объём.';
+      }
     }
+    setFieldErrors(errors);
+    const [firstError] = Object.keys(errors);
+    if (firstError) {
+      form.elements.namedItem(firstError).focus();
+      return;
+    }
+    onConfirm(action, action === 'fulfill' ? { fulfillment: data } : { comment: data.comment });
   }
 
   return (
-    <motion.form className="action-form" onSubmit={submit} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}>
+    <motion.form ref={formRef} className="action-form" onSubmit={submit} onChange={clearField} noValidate
+      initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}>
+      <p className="required-guide"><span className="required-mark" aria-hidden="true">* </span>Поля со звёздочкой обязательны.</p>
       {action === 'fulfill' ? <>
         <p className="subtle">Укажите фактически выданный объём и дату.</p>
-        {quantities(card.category).map(([key, label]) => <label key={key}>
-          {label}<input type="number" name={key} defaultValue={details[key]} min="0" step="1" required />
-        </label>)}
-        <label>Дата исполнения<input name="delivered_on" type="date" defaultValue={new Intl.DateTimeFormat('sv-SE').format(new Date())} required /></label>
-        <label>Номер задачи ITSM <small>При наличии</small><input name="itsm_reference" maxLength={100} /></label>
-      </> : <label>Причина<textarea name="comment" rows={3} maxLength={1000} autoFocus required /></label>}
+        {actualFields.map(([key, label]) => <Field key={key} label={label} {...bind(key)} type="number"
+          defaultValue={details[key]} min={card.category === 'vm' ? 0 : 1}
+          max={card.category === 'vm' ? 1000000 : 100000} step="1" required />)}
+        <Field label="Дата исполнения" type="date" {...bind('delivered_on')} defaultValue={today} max={today} required />
+        <Field label="Номер задачи ITSM" hint="Необязательно" {...bind('itsm_reference')} maxLength={100} />
+      </> : <Field label="Причина" as="textarea" {...bind('comment')} rows={3} maxLength={1000} autoFocus required />}
       <div className="form-footer">
         <button className="primary" disabled={busy}>{actionLabels[action]}</button>
         <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Назад</button>
@@ -238,6 +285,7 @@ function Actions({ card, onSaved, onReload, heading }) {
   const [selected, setSelected] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const fieldError = selected && error?.payload?.field ? error : null;
 
   async function send(action, extra = {}) {
     if (busy) return;
@@ -260,6 +308,7 @@ function Actions({ card, onSaved, onReload, heading }) {
     <section className="panel info-panel actions-panel">
       <h2>{heading ?? 'Действия по заявке'}</h2>
       {selected ? <ActionForm key={selected} action={selected} card={card} busy={busy} onConfirm={send}
+        error={fieldError} onClearError={() => setError(null)}
         onCancel={() => { setSelected(null); setError(null); }} /> : (
         <div className="action-buttons">
           {card.actions.map((action) => {
@@ -274,7 +323,7 @@ function Actions({ card, onSaved, onReload, heading }) {
           })}
         </div>
       )}
-      {error && <p className="error" role="alert">{error.message}</p>}
+      {error && !fieldError && <p className="error" role="alert">{error.message}</p>}
       {error?.status === 409 && <button className="secondary" onClick={onReload}>Обновить карточку</button>}
     </section>
   );
@@ -301,7 +350,9 @@ export function RequestRoute({ id, user, role, editing }) {
       <a className="text-button request-back" href={backHref}><ArrowLeft size={17} aria-hidden="true" /> К списку заявок</a>
       <div className="panel request-heading">
         <div className="request-heading-copy">
-          {card && <p className="request-kicker">Заявка №{id} <span>·</span> {categoryLabels[card.category]}</p>}
+          {card && <p className="request-kicker">Заявка №{id} <span>·</span> {categoryLabels[card.category]}
+            {card.is_exception ? <> <span>·</span> Закупка как исключение</> : null}
+          </p>}
           <h1 id="page-title" tabIndex={-1}>{card?.title ?? `Заявка №${id}`}</h1>
           {card && <p className="subtle">{card.department}</p>}
         </div>
@@ -310,7 +361,7 @@ export function RequestRoute({ id, user, role, editing }) {
             <img className="request-heading-art" src={workspace.art} alt="" width={124} height={124} />
             <div className="request-heading-meta">
               <motion.div key={card.status} role="status" initial={{ opacity: .4, y: 4 }} animate={{ opacity: 1, y: 0 }}>
-                <Status value={card.status} />
+                <Status value={card.status} exception={card.is_exception} />
               </motion.div>
               {card.responsible_name && <div className="responsible">
                 <span className="session-avatar"><UserRound size={16} aria-hidden="true" /></span>
@@ -321,7 +372,7 @@ export function RequestRoute({ id, user, role, editing }) {
         )}
       </div>
       {!card ? <LoadState state={state} /> : <>
-        <RequestProgress status={card.status} />
+        <RequestProgress status={card.status} exception={card.is_exception} />
         {editing && <p className="panel subtle" role="status">Редактирование недоступно в текущем статусе.</p>}
         <div className={`request-columns${hasActionsOrAvailability ? ' action-first' : ''}`}>
           <div className="panel-stack">
@@ -337,7 +388,9 @@ export function RequestRoute({ id, user, role, editing }) {
           </div>
           <aside className="panel-stack" aria-label={hasActionsOrAvailability ? 'Управление заявкой' : 'История'}>
             {hasActionsOrAvailability ? <>
-              <Actions key={card.row_version} card={card} onSaved={done} onReload={state.reload} heading={workspace.actionTitle} />
+              <Actions key={card.row_version} card={card} onSaved={done} onReload={state.reload}
+                heading={role === 'approver' && card.is_exception && card.status === 'approval'
+                  ? 'Решение по исключению' : workspace.actionTitle} />
               {card.availability.length > 0 && <Availability lines={card.availability} />}
             </> : <History card={card} />}
           </aside>

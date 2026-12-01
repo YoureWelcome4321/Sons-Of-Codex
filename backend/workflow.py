@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 
 from .drafts import add_revision, create_draft, draft_fields
 from .errors import ApiError
@@ -20,13 +21,19 @@ TRANSITIONS = {
     'in_progress': {'fulfill': ('fulfilled', 'executor')},
     'fulfilled': {'close': ('closed', 'author')},
 }
-ACTIONS = {action for actions in TRANSITIONS.values() for action in actions}
+EXCEPTION_APPROVAL = {
+    'approve_exception': ('approved', 'approver'),
+    **{action: command for action, command in TRANSITIONS['approval'].items() if action != 'approve'},
+}
+ACTIONS = {action for actions in TRANSITIONS.values() for action in actions} | {'approve_exception'}
+MOSCOW = timezone(timedelta(hours=3))
 ROLE_CASE = ' '.join(f"WHEN '{status}' THEN '{role}'" for status, role in RESPONSIBLE_ROLES.items())
 AUTHOR_STATES_SQL = ', '.join(f"'{status}'" for status in AUTHOR_STATES)
 REQUEST_SQL = f'''SELECT r.*, v.revision, v.title, v.justification, v.planning_year, v.category_data,
                         v.tariff_set_id, v.estimate_kopecks, t.period AS tariff_period,
                         d.name AS department, a.name AS author_name,
-                        responsible.id AS responsible_id, responsible.name AS responsible_name
+                        responsible.id AS responsible_id, responsible.name AS responsible_name,
+                        COALESCE(json_extract(v.category_data, '$.procurement_type') = 'exception', 0) AS is_exception
                   FROM requests r JOIN request_revisions v ON v.request_id = r.id
                   JOIN departments d ON d.id = r.department_id JOIN users a ON a.id = r.author_id
                   LEFT JOIN tariff_sets t ON t.id = v.tariff_set_id
@@ -38,7 +45,7 @@ REQUEST_SQL = f'''SELECT r.*, v.revision, v.title, v.justification, v.planning_y
 PARTICIPATED = '''EXISTS (SELECT 1 FROM request_assignments ra WHERE ra.request_id = r.id
                            AND ra.user_id = ? AND ra.opened_at IS NOT NULL)'''
 SUMMARY_FIELDS = ('id', 'category', 'status', 'row_version', 'title', 'department', 'author_name',
-                  'responsible_name', 'estimate_kopecks', 'tariff_period', 'created_at')
+                  'responsible_name', 'estimate_kopecks', 'tariff_period', 'created_at', 'is_exception')
 
 
 def new_request(db, data, user, submit=False):
@@ -78,10 +85,16 @@ def can_act(row, user, assignments, role):
     return role in user['roles'] and actor == user['id']
 
 
+def available_commands(row):
+    if row['is_exception'] and row['status'] == 'approval':
+        return EXCEPTION_APPROVAL
+    return TRANSITIONS.get(row['status'], {})
+
+
 def read_request(db, request_id, user):
     row, assignments = visible_request(db, request_id, user)
     card = {key: row[key] for key in SUMMARY_FIELDS}
-    card['actions'] = [action for action, (_, role) in TRANSITIONS.get(row['status'], {}).items()
+    card['actions'] = [action for action, (_, role) in available_commands(row).items()
                        if can_act(row, user, assignments, role)]
     card['revisions'] = [dict(revision, category_data=json.loads(revision['category_data']))
                          for revision in db.execute(
@@ -106,6 +119,8 @@ def read_request(db, request_id, user):
 def event_role(event):
     if event['action'] == 'created':
         return 'author'
+    if event['action'] == 'approve_exception':
+        return 'approver'
     return TRANSITIONS.get(event['from_status'], {}).get(event['action'], (None, None))[1]
 
 
@@ -122,7 +137,8 @@ def register_route(db, row, details):
     route = db.execute('SELECT * FROM route_config WHERE route_key = ?', (key,)).fetchone()
     if route is None:
         raise ApiError(409, 'Для этой категории или пула не настроен маршрут.')
-    for role in ('owner', 'approver', 'executor'):
+    roles = ('approver', 'executor') if details.get('procurement_type') == 'exception' else ('owner', 'approver', 'executor')
+    for role in roles:
         actor = route[f'{role}_id']
         if not db.execute('SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?', (actor, role)).fetchone():
             raise ApiError(409, 'Для маршрута не назначены пользователи с нужными ролями.')
@@ -143,6 +159,10 @@ def submit_revision(db, row, data, action, saved_details):
         raise ValidationError('Передайте исправленные поля заявки.')
 
     _, _, _, year, details = fields
+    is_exception = details.get('procurement_type') == 'exception'
+    if action == 'resubmit' and is_exception != row['is_exception']:
+        raise ValidationError('Порядок закупки закреплён при подаче. Для другого порядка создайте новую заявку.',
+                              field='procurement_type')
     tariff_id, total, comment = None, None, None
     if row['category'] == 'vm':
         quote = estimate(db, details, year)
@@ -158,7 +178,7 @@ def submit_revision(db, row, data, action, saved_details):
         add_revision(db, row['id'], revision, fields, tariff_id, total, row['author_id'])
     if action == 'submit':
         register_route(db, row, details)
-    return revision, comment
+    return revision, comment, 'approval' if is_exception else 'review'
 
 
 def check_resources(db, row, details, reserve):
@@ -178,12 +198,15 @@ def fulfill(db, row, user, data, details):
     if not isinstance(fact, dict):
         raise ValidationError('Заполните данные исполнения.')
     delivered = date_field(fact, 'delivered_on', 'Дата исполнения')
+    if delivered > datetime.now(MOSCOW).date():
+        raise ValidationError('Дата исполнения не может быть позже сегодняшней.', field='delivered_on')
     reference = text(fact, 'itsm_reference', 'Номер задачи ITSM', 100, optional=True)
     actual = vm_quantities(fact) if row['category'] == 'vm' else {
         'quantity': integer(fact, 'quantity', 'Фактическое количество', 1, 100_000),
     }
-    if any(details[key] != amount for key, amount in actual.items()):
-        raise ValidationError('Фактическое количество должно совпасть с утверждённым. Частичная выдача не предусмотрена.')
+    mismatch = next((key for key, amount in actual.items() if details[key] != amount), None)
+    if mismatch:
+        raise ValidationError('Укажите утверждённый объём. Частичная выдача не предусмотрена.', field=mismatch)
     db.execute('INSERT INTO fulfillments VALUES (?, ?, ?, ?, ?, ?)',
                (row['id'], row['revision'], user['id'], delivered.isoformat(),
                 json.dumps(actual, ensure_ascii=False), reference))
@@ -200,7 +223,7 @@ def transition(db, request_id, user, data):
     expected = integer(data, 'expected_version', 'Версия заявки', 1, 2**63 - 1)
     if expected != row['row_version']:
         raise ApiError(409, 'Заявка изменилась. Обновите карточку и повторите действие.', stale=True)
-    command = TRANSITIONS.get(row['status'], {}).get(action)
+    command = available_commands(row).get(action)
     if command is None:
         raise ApiError(409, 'Действие недоступно в текущем статусе.')
     target, role = command
@@ -212,7 +235,7 @@ def transition(db, request_id, user, data):
     if action in ('return', 'reject', 'cancel'):
         comment = text(data, 'comment', 'Причина', 1000)
     if action in ('submit', 'resubmit'):
-        revision, comment = submit_revision(db, row, data, action, details)
+        revision, comment, target = submit_revision(db, row, data, action, details)
     if action in ('agree', 'approve') and row['category'] == 'vm':
         check_resources(db, row, details, reserve=action == 'approve')
     if action == 'fulfill':

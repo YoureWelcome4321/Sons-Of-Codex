@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,7 +11,7 @@ from backend.drafts import read_draft
 from backend.errors import ApiError
 from backend.resources import availability, estimate
 from backend.validation import ValidationError
-from backend.workflow import list_requests, new_request, read_request, transition
+from backend.workflow import MOSCOW, list_requests, new_request, read_request, transition
 
 
 VM = {
@@ -18,7 +19,8 @@ VM = {
     'year': 2027, 'vcpu': 4, 'ram_gb': 16, 'hdd_gb': 100,
     'starts_on': '2027-02-01', 'ends_on': '2027-06-30',
 }
-FACT = {'vcpu': 4, 'ram_gb': 16, 'hdd_gb': 100, 'delivered_on': '2027-01-30', 'itsm_reference': 'IT-42'}
+FACT = {'vcpu': 4, 'ram_gb': 16, 'hdd_gb': 100, 'delivered_on': datetime.now(MOSCOW).date().isoformat(),
+        'itsm_reference': 'IT-42'}
 
 
 class WorkflowTest(unittest.TestCase):
@@ -164,6 +166,50 @@ class WorkflowTest(unittest.TestCase):
             quote = estimate(db, {'vcpu': 24, 'ram_gb': 64, 'hdd_gb': 500}, 2027)
             self.assertEqual(quote['total_kopecks'], 1944509)
             self.assertTrue(all(line['shortage'] == 0 for line in quote['lines']))
+
+    def test_purchase_exceptions_have_an_independent_decision_and_queue(self):
+        for category, title in [('equipment', 'MacBook Pro'), ('software', 'Figma Editor')]:
+            with self.subTest(category=category):
+                data = {'category': category, 'title': title, 'year': 2027, 'quantity': 1,
+                        'quarter': 1, 'justification': 'Для проекта', 'software_action': 'purchase'}
+                with self.assertRaises(ValidationError) as standard_error:
+                    self.create(data)
+                self.assertEqual(standard_error.exception.field, 'procurement_type')
+                exception = {**data, 'procurement_type': 'exception'}
+                with self.assertRaises(ValidationError) as reason_error:
+                    self.create(exception)
+                self.assertEqual(reason_error.exception.field, 'exception_reason')
+                draft = self.card(self.create({**data, 'title': 'Стандартная позиция'}, submitted=False)['id'])
+                case = self.step(draft, 'submit', 'author', fields={**exception, 'exception_reason': 'Особый проект'})
+                self.assertTrue(case['is_exception'])
+                self.assertEqual(case['status'], 'approval')
+                self.assertNotIn(case['id'], self.queue('owner'))
+                self.assertIn(case['id'], self.queue('approver'))
+                self.assert_api_status(404, self.card, case['id'], 'owner')
+                self.assert_api_status(409, self.step, case, 'approve', 'approver')
+                returned = self.step(case, 'return', 'approver', comment='Обоснуйте исключение')
+                with self.assertRaises(ValidationError):
+                    self.step(returned, 'resubmit', 'author', fields={**data, 'title': 'Стандартная позиция'})
+                case = self.step(returned, 'resubmit', 'author', fields={**exception, 'exception_reason': 'Нужна совместимость'})
+                self.assertEqual(case['status'], 'approval')
+                approved = self.step(case, 'approve_exception', 'approver')
+                self.assertEqual(approved['events'][0]['action'], 'approve_exception')
+                self.assertIn(case['id'], self.queue('executor'))
+
+    def test_future_fulfillment_date_is_rejected_without_state_change(self):
+        case = self.create()
+        case = self.step(case, 'agree', 'owner')
+        case = self.step(case, 'approve', 'approver')
+        case = self.step(case, 'start', 'executor')
+        tomorrow = (datetime.now(MOSCOW).date() + timedelta(days=1)).isoformat()
+        with self.assertRaises(ValidationError) as failure:
+            self.step(case, 'fulfill', 'executor', fulfillment={**FACT, 'delivered_on': tomorrow})
+        self.assertEqual(failure.exception.field, 'delivered_on')
+        current = self.card(case['id'], 'executor')
+        self.assertEqual(current['status'], 'in_progress')
+        self.assertEqual(current['row_version'], case['row_version'])
+        self.assertIsNone(current['fulfillment'])
+        self.assertEqual(self.step(case, 'fulfill', 'executor', fulfillment=FACT)['status'], 'fulfilled')
 
     def test_session_switch_revokes_previous_token(self):
         with connection(self.path) as db:

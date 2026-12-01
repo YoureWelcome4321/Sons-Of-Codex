@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, WandSparkles } from 'lucide-react';
 
 import EstimatePanel from './EstimatePanel.jsx';
 import Intro from './Intro.jsx';
+import { Field, validateFields } from './FormFields.jsx';
 import { numericValue, postJson } from './api.js';
 import { categories, categoryIcons } from './labels.js';
 
@@ -16,37 +17,25 @@ const examples = {
   },
   equipment: {
     year: '2027', title: 'Дополнительный монитор', quantity: '2', quarter: '2',
+    procurement_type: 'standard', exception_reason: '',
     recipients: '', justification: 'Оснастить два рабочих места для тестирования интерфейсов.',
   },
   software: {
     year: '2027', title: 'Лицензии редактора диаграмм', quantity: '3', quarter: '1',
+    procurement_type: 'standard', exception_reason: '',
     software_action: 'renew', recipients: '', justification: 'Продлить доступ для аналитиков проекта.',
   },
 };
 const initialFields = {
   year: examples.vm.year, title: '', justification: '', vcpu: '', ram_gb: '', hdd_gb: '', starts_on: '', ends_on: '',
   quantity: '', quarter: '', recipients: '', software_action: '',
+  procurement_type: 'standard', exception_reason: '',
 };
 const titleLabels = { vm: 'Что нужно', equipment: 'Наименование оборудования', software: 'Наименование ПО' };
 
 function validateRequest(form, category) {
-  const errors = {};
+  const errors = validateFields(form);
   const controls = form.elements;
-  for (const control of controls) {
-    if (!control.name || !control.willValidate) continue;
-    const { name, validity, value } = control;
-    if (validity.badInput) {
-      errors[name] = control.type === 'date' ? 'Укажите корректную дату.' : 'Укажите целое число.';
-    } else if (control.required && !value.trim()) {
-      errors[name] = 'Заполните это поле.';
-    } else if (validity.stepMismatch) {
-      errors[name] = 'Укажите целое число.';
-    } else if (validity.rangeUnderflow || validity.rangeOverflow) {
-      errors[name] = `Допустимое значение от ${control.min} до ${control.max}.`;
-    } else if (!validity.valid) {
-      errors[name] = 'Проверьте значение в этом поле.';
-    }
-  }
   if (category === 'vm') {
     const resources = ['vcpu', 'ram_gb', 'hdd_gb'];
     if (resources.every((name) => !errors[name] && Number(controls.namedItem(name).value) === 0)) {
@@ -57,21 +46,6 @@ function validateRequest(form, category) {
     }
   }
   return errors;
-}
-
-function Field({ label, hint, error, as: Control = 'input', children, name, id = `request-${name}`, required, ...props }) {
-  const description = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ');
-  return (
-    <div className="request-field">
-      <label htmlFor={id}>
-        <span>{label}{required && <span className="required-mark" aria-hidden="true"> *</span>}</span>
-      </label>
-      <Control {...props} id={id} name={name} required={required} aria-invalid={error ? true : undefined}
-        aria-describedby={description || undefined}>{children}</Control>
-      {hint && <small id={`${id}-hint`}>{hint}</small>}
-      {error && <span className="field-error" id={`${id}-error`}>{error}</span>}
-    </div>
-  );
 }
 
 function VmFields({ bind }) {
@@ -91,7 +65,7 @@ function VmFields({ bind }) {
   );
 }
 
-function PurchaseFields({ category, bind }) {
+function PurchaseFields({ category, bind, exception, procurementLocked }) {
   return (
     <fieldset className="section">
       <legend>Параметры закупки</legend>
@@ -114,7 +88,13 @@ function PurchaseFields({ category, bind }) {
       )}
       <Field label="ФИО получателей" hint="Необязательно. Укажите для именной выдачи." as="textarea"
         {...bind('recipients')} rows={2} maxLength={1000} />
-      <p className="policy-note">Позиции, требующие исключения из правил закупки, согласуются отдельно.</p>
+      <Field label="Порядок закупки" as="select" {...bind('procurement_type')} disabled={procurementLocked}
+        hint={procurementLocked ? 'Порядок закреплён при подаче.' : 'Исключение направляется сразу утверждающему.'} required>
+        <option value="standard">Стандартная закупка</option>
+        <option value="exception">Закупка как исключение</option>
+      </Field>
+      {exception && <Field label="Обоснование исключения" as="textarea" {...bind('exception_reason')}
+        rows={2} maxLength={1000} required />}
     </fieldset>
   );
 }
@@ -130,6 +110,7 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
     };
   });
   const fields = fieldsByCategory[category] ?? initialFields;
+  const procurementLocked = category !== 'vm' && card?.status === 'revision';
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [fieldErrors, setFieldErrors] = useState({});
@@ -193,6 +174,7 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
 
     const submittedFields = Object.fromEntries(new FormData(form));
     const data = { category, ...submittedFields };
+    if (procurementLocked) data.procurement_type = fields.procurement_type;
     for (const key of numericFields) {
       if (Object.hasOwn(data, key)) data[key] = numericValue(data[key]);
     }
@@ -272,7 +254,10 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
             </div>
             <motion.div key={category} className="category-fields"
               initial={{ opacity: .5, y: 5 }} animate={{ opacity: 1, y: 0 }}>
-              {category === 'vm' ? <VmFields bind={bind} /> : <PurchaseFields category={category} bind={bind} />}
+              {category === 'vm' ? <VmFields bind={bind} /> : (
+                <PurchaseFields category={category} bind={bind} exception={fields.procurement_type === 'exception'}
+                  procurementLocked={procurementLocked} />
+              )}
             </motion.div>
             <div className="section final-section">
               <Field label="Обоснование" as="textarea" {...bind('justification')} rows={3} maxLength={1000} required />
