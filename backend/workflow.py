@@ -147,7 +147,7 @@ def submit_revision(db, row, data, action, saved_details):
     if row['category'] == 'vm':
         quote = estimate(db, details, year)
         if not quote['tariff']:
-            raise ValidationError('Для выбранного года нет ставок. Выберите год с действующим тарифом.')
+            raise ValidationError('Для выбранного года нет ставок. Выберите год с действующим тарифом.', field='year')
         tariff_id, total = quote['tariff']['id'], quote['total_kopecks']
         missing = shortages(quote['lines'])
         if missing:

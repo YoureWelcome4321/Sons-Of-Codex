@@ -148,9 +148,17 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM resource_allocations').fetchone()[0], 0)
 
     def test_invalid_submission_is_atomic_and_exact_limit_has_price(self):
-        for fields in ({'year': 2028}, {'ends_on': '2027-01-01'}, {'vcpu': '4'}):
-            with self.subTest(fields=fields), self.assertRaises(ValidationError):
+        invalid_fields = [
+            ({'year': 2028}, 'year'),
+            ({'ends_on': '2027-01-01'}, 'ends_on'),
+            ({'vcpu': '4'}, 'vcpu'),
+            ({'vcpu': 0, 'ram_gb': 0, 'hdd_gb': 0}, 'vcpu'),
+            ({'title': '  '}, 'title'),
+        ]
+        for fields, field in invalid_fields:
+            with self.subTest(fields=fields), self.assertRaises(ValidationError) as failure:
                 self.create({**VM, **fields})
+            self.assertEqual(failure.exception.field, field)
         self.assertEqual(self.queue('author', 'mine'), [])
         with connection(self.path) as db:
             quote = estimate(db, {'vcpu': 24, 'ram_gb': 64, 'hdd_gb': 500}, 2027)

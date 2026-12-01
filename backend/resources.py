@@ -8,7 +8,7 @@ def vm_quantities(data):
     quantities = {key: integer(data, key, label, 0, 1_000_000)
                   for key, label in RESOURCE_NAMES.items()}
     if not any(quantities.values()):
-        raise ValidationError("Укажите положительное количество хотя бы одного ресурса.")
+        raise ValidationError("Укажите положительное количество хотя бы одного ресурса.", field="vcpu")
     return quantities
 
 

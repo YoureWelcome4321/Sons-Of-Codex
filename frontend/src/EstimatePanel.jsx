@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { motion } from 'framer-motion';
+import { Calculator } from 'lucide-react';
 
 import { numericValue, postJson } from './api.js';
 
@@ -15,8 +17,14 @@ function formatRate(millirubles) {
 
 function VmEstimate({ year, vcpu, ram_gb, hdd_gb }) {
   const [result, setResult] = useState(null);
+  const amounts = [vcpu, ram_gb, hdd_gb].map(numericValue);
+  const planningYear = numericValue(year);
+  const validInputs = Number.isInteger(planningYear) && planningYear >= 2000 && planningYear <= 2100
+    && amounts.every((value) => Number.isInteger(value) && value >= 0 && value <= 1_000_000)
+    && amounts.some((value) => value > 0);
 
   useEffect(() => {
+    if (!validInputs) return;
     const controller = new AbortController();
     const pending = setTimeout(async () => {
       try {
@@ -36,9 +44,9 @@ function VmEstimate({ year, vcpu, ram_gb, hdd_gb }) {
       clearTimeout(pending);
       controller.abort();
     };
-  }, [year, vcpu, ram_gb, hdd_gb]);
+  }, [validInputs, year, vcpu, ram_gb, hdd_gb]);
 
-  const quote = result?.quote;
+  const quote = validInputs ? result?.quote : null;
   const tariff = quote?.tariff;
   const lines = quote?.lines ?? [];
   const shortage = lines.filter((line) => line.shortage > 0);
@@ -58,6 +66,9 @@ function VmEstimate({ year, vcpu, ram_gb, hdd_gb }) {
     tariffNote = tariff
       ? 'Месячный период принят для демонстрации.'
       : 'Остатки в пуле доступны отдельно от расчёта стоимости.';
+  } else if (!validInputs) {
+    total = '—';
+    availability = 'Заполните объём ресурсов и год планирования.';
   } else if (result?.error) {
     total = 'Нет расчёта';
     availability = result.error;
@@ -66,13 +77,13 @@ function VmEstimate({ year, vcpu, ram_gb, hdd_gb }) {
   return (
     <>
       <div className="estimate-head">
-        <h2 id="estimate-title">Расчёт стоимости</h2>
+        <h2 id="estimate-title"><Calculator size={19} aria-hidden="true" /> Расчёт стоимости</h2>
         <p>{tariffLabel}</p>
       </div>
       <div aria-live="polite">
         <div className="total">
           <p>Оценка заявки</p>
-          <strong>{total}</strong>
+          <motion.strong key={total} initial={{ opacity: .5, y: 4 }} animate={{ opacity: 1, y: 0 }}>{total}</motion.strong>
           {tariff && <small>{periods[tariff.period]}</small>}
         </div>
         <table>
@@ -114,7 +125,7 @@ export default function EstimatePanel({ category, fields }) {
       ) : (
         <>
           <div className="estimate-head">
-            <h2 id="estimate-title">Расчёт стоимости</h2>
+            <h2 id="estimate-title"><Calculator size={19} aria-hidden="true" /> Расчёт стоимости</h2>
           </div>
           <p className="estimate-note">Стоимость закупки уточняется после рассмотрения заявки.</p>
         </>

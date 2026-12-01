@@ -1,11 +1,20 @@
 import { useState } from 'react';
+import { motion } from 'framer-motion';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Plus, RefreshCw, UserRound } from 'lucide-react';
 
+import Intro from './Intro.jsx';
 import RequestForm from './RequestForm.jsx';
 import { numericValue, postJson } from './api.js';
-import { actionLabels, categoryLabels, eventLabels, price, resources, roleLabels, statusLabels } from './labels.js';
+import { actionLabels, categoryIcons, categoryLabels, eventLabels, price, resources, roleLabels, statusLabels } from './labels.js';
 import useApi from './useApi.js';
+import { workspaces } from './workspaces.js';
 
 const listLabels = { mine: 'Мои заявки', assigned: 'На мне', history: 'Участвовал' };
+const listDescriptions = {
+  mine: 'Отслеживайте согласование и исполнение своих заявок на ИТ-ресурсы.',
+  assigned: 'Заявки, которые ждут вашего решения или исполнения.',
+  history: 'Заявки, по которым вы уже выполнили свой этап.',
+};
 const emptyLabels = {
   mine: 'У вас пока нет заявок.',
   assigned: 'Сейчас нет заявок, которые ждут вашего действия.',
@@ -13,6 +22,8 @@ const emptyLabels = {
 };
 const dateTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
 const commentActions = ['return', 'reject', 'cancel'];
+const stages = ['Подача', 'Согласование', 'Утверждение', 'Исполнение', 'Закрытие'];
+const stageByStatus = { draft: 0, review: 1, revision: 0, approval: 2, approved: 3, in_progress: 3, fulfilled: 4, closed: 5 };
 
 function dateLabel(value) {
   return value.split('-').reverse().join('.');
@@ -30,36 +41,89 @@ function LoadState({ state }) {
   </div>;
 }
 
-export function RequestList({ view }) {
+export function RequestList({ view, user, role }) {
   const state = useApi(`/api/requests?view=${view}`);
   const requests = state.data?.requests;
+  const workspace = workspaces[role];
+  const queue = view === 'assigned';
+  const latest = queue ? requests?.[0] : null;
   return (
-    <section className="shell work-page" aria-labelledby="page-title">
-      <div className="page-heading">
-        <h1 id="page-title" tabIndex={-1}>{listLabels[view]}</h1>
-        {view === 'mine' && <a className="primary button-link" href="#new">Создать заявку</a>}
-      </div>
-      {!state.data ? <LoadState state={state} /> : requests.length === 0 ? (
-        <p className="panel subtle">{emptyLabels[view]}</p>
-      ) : (
-        <div className="table-wrap panel">
-          <table className="data-table">
-            <thead><tr><th scope="col">Заявка</th><th scope="col">Статус</th><th scope="col">Ответственный</th><th scope="col">Оценка</th></tr></thead>
-            <tbody>{requests.map((request) => (
-              <tr key={request.id}>
-                <th scope="row">
-                  <a href={`#requests/${request.id}`}>№{request.id} · {request.title}</a>
-                  <span className="table-note">{categoryLabels[request.category]} · {request.department}</span>
-                </th>
-                <td data-label="Статус"><Status value={request.status} /></td>
-                <td data-label="Ответственный">{request.responsible_name ?? '—'}</td>
-                <td data-label="Оценка">{price(request.estimate_kopecks, request.tariff_period)}</td>
-              </tr>
-            ))}</tbody>
-          </table>
+    <div className="shell work-page">
+      <Intro title={(queue && workspace.title) || listLabels[view]}
+        description={(queue && workspace.description) || listDescriptions[view]}
+        variant="queue" role={role} context={role === 'author' ? user.department : roleLabels[role]}>
+        {view === 'mine' && (
+          <a className="primary button-link" href="#new"><Plus size={19} aria-hidden="true" /> Создать заявку</a>
+        )}
+        {latest && workspace.openLabel && (
+          <a className="primary button-link" href={`#requests/${latest.id}`}>
+            {workspace.openLabel} №{latest.id} <ArrowRight size={17} aria-hidden="true" />
+          </a>
+        )}
+      </Intro>
+      <section className="queue-list" aria-labelledby="queue-title">
+        <div className="list-heading">
+          <h2 id="queue-title">Список заявок {requests && <span className="list-count">{requests.length}</span>}</h2>
+          <button type="button" className="secondary refresh-button" onClick={state.reload} disabled={state.loading}>
+            <RefreshCw size={16} aria-hidden="true" /> Обновить
+          </button>
         </div>
-      )}
-    </section>
+        {!requests ? <LoadState state={state} /> : requests.length === 0 ? (
+          <div className="panel empty-state">
+            <img className="empty-art" src={workspace.art} alt="" width={92} height={92} />
+            <p>{(queue && workspace.empty) || emptyLabels[view]}</p>
+          </div>
+        ) : (
+          <div className="table-wrap panel">
+            <table className="data-table">
+              <thead><tr><th scope="col">Заявка</th><th scope="col">Статус</th><th scope="col">Ответственный</th><th scope="col">Оценка</th></tr></thead>
+              <tbody>{requests.map((request, index) => {
+                const Icon = categoryIcons[request.category];
+                return (
+                  <motion.tr key={request.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+                    transition={{ duration: .3, delay: Math.min(index, 6) * .035 }}>
+                    <th scope="row">
+                      <a className="request-link" href={`#requests/${request.id}`}>
+                        <span className="request-icon"><Icon size={20} aria-hidden="true" /></span>
+                        <span>
+                          <span className="table-note request-number">№{request.id} · {categoryLabels[request.category]}</span>
+                          <span className="request-name">{request.title} <ArrowUpRight size={14} aria-hidden="true" /></span>
+                          <span className="table-note">{request.department}</span>
+                        </span>
+                      </a>
+                    </th>
+                    <td data-label="Статус"><Status value={request.status} /></td>
+                    <td data-label="Ответственный">{request.responsible_name ?? '—'}</td>
+                    <td data-label="Оценка">{price(request.estimate_kopecks, request.tariff_period)}</td>
+                  </motion.tr>
+                );
+              })}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function RequestProgress({ status }) {
+  const activeStage = stageByStatus[status];
+  if (activeStage === undefined) return null;
+  return (
+    <div className="panel request-progress">
+      <div className="progress-track" aria-hidden="true">
+        <motion.span initial={false} animate={{ scaleX: Math.min(activeStage, 4) / 4 }} />
+      </div>
+      <ol aria-label="Этапы заявки">
+        {stages.map((label, index) => (
+          <li key={label} aria-current={index === activeStage ? 'step' : undefined}
+            className={index < activeStage ? 'stage-completed' : undefined}>
+            <span className="stage-dot" aria-hidden="true">{index < activeStage ? <Check size={14} /> : <i />}</span>
+            <span>{label}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 
@@ -121,12 +185,12 @@ function History({ card }) {
     <section className="panel info-panel">
       <h2>История заявки</h2>
       <ol className="timeline">
-        {card.events.map((event) => <li key={event.id}>
+        {card.events.map((event) => <motion.li key={event.id} initial={{ opacity: 0, x: -5 }} animate={{ opacity: 1, x: 0 }}>
           <strong>{eventLabels[event.action]}</strong><Status value={event.to_status} />
           <p className="subtle">{dateTime.format(new Date(event.created_at.replace(' ', 'T') + 'Z'))} · {event.actor_name}
             {event.actor_role && ` · ${roleLabels[event.actor_role]}`} · версия {event.revision}</p>
           {event.comment && <p>{event.comment}</p>}
-        </li>)}
+        </motion.li>)}
       </ol>
       {card.revisions.length > 1 && <div className="revision-history">
         <h3>Предыдущие версии</h3>
@@ -153,7 +217,7 @@ function ActionForm({ action, card, busy, onCancel, onConfirm }) {
   }
 
   return (
-    <form className="action-form" onSubmit={submit}>
+    <motion.form className="action-form" onSubmit={submit} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}>
       {action === 'fulfill' ? <>
         <p className="subtle">Укажите фактически выданный объём и дату.</p>
         {quantities(card.category).map(([key, label]) => <label key={key}>
@@ -166,11 +230,11 @@ function ActionForm({ action, card, busy, onCancel, onConfirm }) {
         <button className="primary" disabled={busy}>{actionLabels[action]}</button>
         <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Назад</button>
       </div>
-    </form>
+    </motion.form>
   );
 }
 
-function Actions({ card, onSaved, onReload }) {
+function Actions({ card, onSaved, onReload, heading }) {
   const [selected, setSelected] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -194,7 +258,7 @@ function Actions({ card, onSaved, onReload }) {
   if (!card.actions.length) return null;
   return (
     <section className="panel info-panel actions-panel">
-      <h2>Действия по заявке</h2>
+      <h2>{heading ?? 'Действия по заявке'}</h2>
       {selected ? <ActionForm key={selected} action={selected} card={card} busy={busy} onConfirm={send}
         onCancel={() => { setSelected(null); setError(null); }} /> : (
         <div className="action-buttons">
@@ -216,11 +280,13 @@ function Actions({ card, onSaved, onReload }) {
   );
 }
 
-export function RequestRoute({ id, user, editing }) {
+export function RequestRoute({ id, user, role, editing }) {
   const state = useApi(`/api/requests/${id}`);
   const card = state.data;
   const allowEdit = card?.actions.some((action) => action === 'submit' || action === 'resubmit');
   const hasActionsOrAvailability = Boolean(card?.actions.length || card?.availability.length);
+  const backHref = user.roles.includes('author') ? '#mine' : '#assigned';
+  const workspace = workspaces[role];
 
   function done(updated) {
     state.receive(updated);
@@ -232,19 +298,37 @@ export function RequestRoute({ id, user, editing }) {
   }
   return (
     <section className="shell work-page" aria-labelledby="page-title">
-      <div className="page-heading">
-        <h1 id="page-title" tabIndex={-1}>Заявка №{id}</h1>
-        {card && <Status value={card.status} />}
+      <a className="text-button request-back" href={backHref}><ArrowLeft size={17} aria-hidden="true" /> К списку заявок</a>
+      <div className="panel request-heading">
+        <div className="request-heading-copy">
+          {card && <p className="request-kicker">Заявка №{id} <span>·</span> {categoryLabels[card.category]}</p>}
+          <h1 id="page-title" tabIndex={-1}>{card?.title ?? `Заявка №${id}`}</h1>
+          {card && <p className="subtle">{card.department}</p>}
+        </div>
+        {card && (
+          <div className="request-heading-aside">
+            <img className="request-heading-art" src={workspace.art} alt="" width={124} height={124} />
+            <div className="request-heading-meta">
+              <motion.div key={card.status} role="status" initial={{ opacity: .4, y: 4 }} animate={{ opacity: 1, y: 0 }}>
+                <Status value={card.status} />
+              </motion.div>
+              {card.responsible_name && <div className="responsible">
+                <span className="session-avatar"><UserRound size={16} aria-hidden="true" /></span>
+                <span><small>Ответственный</small><strong>{card.responsible_name}</strong></span>
+              </div>}
+            </div>
+          </div>
+        )}
       </div>
       {!card ? <LoadState state={state} /> : <>
+        <RequestProgress status={card.status} />
         {editing && <p className="panel subtle" role="status">Редактирование недоступно в текущем статусе.</p>}
         <div className={`request-columns${hasActionsOrAvailability ? ' action-first' : ''}`}>
           <div className="panel-stack">
             <section className="panel info-panel">
-              <h2>{card.title}</h2>
-              <p className="subtle">{categoryLabels[card.category]} · {card.department}</p>
+              <h2>Параметры заявки</h2>
               <Details items={[
-                ['Автор', card.author_name], ['Ответственный', card.responsible_name ?? '—'], ['Версия', card.revisions[0].revision],
+                ['Автор', card.author_name], ['Версия', card.revisions[0].revision],
               ]} />
               <Revision category={card.category} data={card.revisions[0]} />
             </section>
@@ -253,7 +337,7 @@ export function RequestRoute({ id, user, editing }) {
           </div>
           <aside className="panel-stack" aria-label={hasActionsOrAvailability ? 'Управление заявкой' : 'История'}>
             {hasActionsOrAvailability ? <>
-              <Actions key={card.row_version} card={card} onSaved={done} onReload={state.reload} />
+              <Actions key={card.row_version} card={card} onSaved={done} onReload={state.reload} heading={workspace.actionTitle} />
               {card.availability.length > 0 && <Availability lines={card.availability} />}
             </> : <History card={card} />}
           </aside>

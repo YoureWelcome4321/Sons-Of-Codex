@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { motion } from 'framer-motion';
+import { ArrowLeft, ArrowRight, WandSparkles } from 'lucide-react';
 
 import EstimatePanel from './EstimatePanel.jsx';
 import Intro from './Intro.jsx';
 import { numericValue, postJson } from './api.js';
-import { categories } from './labels.js';
+import { categories, categoryIcons } from './labels.js';
 
 const numericFields = ['year', 'vcpu', 'ram_gb', 'hdd_gb', 'quantity', 'quarter'];
 const examples = {
@@ -21,20 +23,69 @@ const examples = {
     software_action: 'renew', recipients: '', justification: 'Продлить доступ для аналитиков проекта.',
   },
 };
-const initialFields = { ...examples.vm, quantity: '', quarter: '1', recipients: '', software_action: 'purchase' };
+const initialFields = {
+  year: examples.vm.year, title: '', justification: '', vcpu: '', ram_gb: '', hdd_gb: '', starts_on: '', ends_on: '',
+  quantity: '', quarter: '', recipients: '', software_action: '',
+};
+const titleLabels = { vm: 'Что нужно', equipment: 'Наименование оборудования', software: 'Наименование ПО' };
+
+function validateRequest(form, category) {
+  const errors = {};
+  const controls = form.elements;
+  for (const control of controls) {
+    if (!control.name || !control.willValidate) continue;
+    const { name, validity, value } = control;
+    if (validity.badInput) {
+      errors[name] = control.type === 'date' ? 'Укажите корректную дату.' : 'Укажите целое число.';
+    } else if (control.required && !value.trim()) {
+      errors[name] = 'Заполните это поле.';
+    } else if (validity.stepMismatch) {
+      errors[name] = 'Укажите целое число.';
+    } else if (validity.rangeUnderflow || validity.rangeOverflow) {
+      errors[name] = `Допустимое значение от ${control.min} до ${control.max}.`;
+    } else if (!validity.valid) {
+      errors[name] = 'Проверьте значение в этом поле.';
+    }
+  }
+  if (category === 'vm') {
+    const resources = ['vcpu', 'ram_gb', 'hdd_gb'];
+    if (resources.every((name) => !errors[name] && Number(controls.namedItem(name).value) === 0)) {
+      errors.vcpu = 'Укажите положительное количество хотя бы одного ресурса.';
+    }
+    if (!errors.starts_on && !errors.ends_on && controls.ends_on.value < controls.starts_on.value) {
+      errors.ends_on = 'Окончание проекта должно быть не раньше начала.';
+    }
+  }
+  return errors;
+}
+
+function Field({ label, hint, error, as: Control = 'input', children, name, id = `request-${name}`, required, ...props }) {
+  const description = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ');
+  return (
+    <div className="request-field">
+      <label htmlFor={id}>
+        <span>{label}{required && <span className="required-mark" aria-hidden="true"> *</span>}</span>
+      </label>
+      <Control {...props} id={id} name={name} required={required} aria-invalid={error ? true : undefined}
+        aria-describedby={description || undefined}>{children}</Control>
+      {hint && <small id={`${id}-hint`}>{hint}</small>}
+      {error && <span className="field-error" id={`${id}-error`}>{error}</span>}
+    </div>
+  );
+}
 
 function VmFields({ bind }) {
   return (
     <fieldset className="section">
       <legend>Ресурсы и сроки</legend>
       <div className="fields three">
-        <label>vCPU, шт.<input {...bind('vcpu')} type="number" min="0" max="1000000" step="1" required /></label>
-        <label>RAM, ГБ<input {...bind('ram_gb')} type="number" min="0" max="1000000" step="1" required /></label>
-        <label>HDD, ГБ<input {...bind('hdd_gb')} type="number" min="0" max="1000000" step="1" required /></label>
+        <Field label="vCPU, шт." {...bind('vcpu')} type="number" min="0" max="1000000" step="1" required />
+        <Field label="RAM, ГБ" {...bind('ram_gb')} type="number" min="0" max="1000000" step="1" required />
+        <Field label="HDD, ГБ" {...bind('hdd_gb')} type="number" min="0" max="1000000" step="1" required />
       </div>
       <div className="fields two">
-        <label>Начало проекта<input {...bind('starts_on')} type="date" required /></label>
-        <label>Окончание проекта<input {...bind('ends_on')} type="date" required /></label>
+        <Field label="Начало проекта" {...bind('starts_on')} type="date" required />
+        <Field label="Окончание проекта" {...bind('ends_on')} type="date" required />
       </div>
     </fieldset>
   );
@@ -45,55 +96,71 @@ function PurchaseFields({ category, bind }) {
     <fieldset className="section">
       <legend>Параметры закупки</legend>
       <div className="fields two">
-        <label>
-          Количество, шт.
-          <input {...bind('quantity')} type="number" min="1" max="100000" step="1" required />
-        </label>
-        <label>
-          Квартал
-          <select {...bind('quarter')} required>
-            <option value="1">I квартал</option>
-            <option value="2">II квартал</option>
-            <option value="3">III квартал</option>
-            <option value="4">IV квартал</option>
-          </select>
-        </label>
+        <Field label="Количество, шт." {...bind('quantity')} type="number" min="1" max="100000" step="1" required />
+        <Field label="Квартал" as="select" {...bind('quarter')} required>
+          <option value="">Выберите квартал</option>
+          <option value="1">I квартал</option>
+          <option value="2">II квартал</option>
+          <option value="3">III квартал</option>
+          <option value="4">IV квартал</option>
+        </Field>
       </div>
       {category === 'software' && (
-        <label>
-          Вид запроса
-          <select {...bind('software_action')}>
-            <option value="purchase">Закупка</option>
-            <option value="renew">Продление</option>
-          </select>
-        </label>
+        <Field label="Вид запроса" as="select" {...bind('software_action')} required>
+          <option value="">Выберите вид запроса</option>
+          <option value="purchase">Закупка</option>
+          <option value="renew">Продление</option>
+        </Field>
       )}
-      <label>
-        Получатели <small>При необходимости</small>
-        <textarea {...bind('recipients')} rows={2} maxLength={1000} />
-      </label>
+      <Field label="ФИО получателей" hint="Необязательно. Укажите для именной выдачи." as="textarea"
+        {...bind('recipients')} rows={2} maxLength={1000} />
+      <p className="policy-note">Позиции, требующие исключения из правил закупки, согласуются отдельно.</p>
     </fieldset>
   );
 }
 
 export default function RequestForm({ user, card, onSaved, onReload }) {
   const [category, setCategory] = useState(card?.category ?? 'vm');
-  const [fields, setFields] = useState(() => {
+  const [fieldsByCategory, setFieldsByCategory] = useState(() => {
     const last = card?.revisions[0];
-    if (!last) return initialFields;
+    if (!last) return {};
     const details = Object.fromEntries(Object.entries(last.category_data).map(([key, value]) => [key, String(value)]));
-    return { ...initialFields, ...details, title: last.title, justification: last.justification, year: String(last.planning_year) };
+    return {
+      [card.category]: { ...initialFields, ...details, title: last.title, justification: last.justification, year: String(last.planning_year) },
+    };
   });
+  const fields = fieldsByCategory[category] ?? initialFields;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
+
+  function updateFields(values) {
+    setFieldsByCategory((current) => ({ ...current, [category]: { ...(current[category] ?? initialFields), ...values } }));
+  }
 
   function bind(name) {
     return {
       name,
       value: fields[name],
+      error: fieldErrors[name],
       onChange: (event) => {
-        const value = event.currentTarget.value;
-        setFields((current) => ({ ...current, [name]: value }));
+        const { value, form } = event.currentTarget;
+        updateFields({ [name]: value });
+        const relatedFields = [name];
+        if (name === 'starts_on') relatedFields.push('ends_on');
+        if (name === 'ram_gb' || name === 'hdd_gb') relatedFields.push('vcpu');
+        const markedFields = relatedFields.filter((key) => fieldErrors[key]);
+        if (markedFields.length) {
+          const errors = validateRequest(form, category);
+          setFieldErrors((current) => {
+            const updated = { ...current };
+            for (const key of markedFields) {
+              if (errors[key]) updated[key] = errors[key];
+              else delete updated[key];
+            }
+            return updated;
+          });
+        }
       },
     };
   }
@@ -101,23 +168,35 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
   function changeCategory(value) {
     setCategory(value);
     setError(null);
+    setFieldErrors({});
   }
 
   function loadExample() {
-    setFields((current) => ({ ...current, ...examples[category] }));
+    updateFields(examples[category]);
     setError(null);
+    setFieldErrors({});
   }
 
   async function saveRequest(event) {
     event.preventDefault();
     if (saving) return;
 
-    const data = { category, ...Object.fromEntries(new FormData(event.currentTarget)) };
+    const form = event.currentTarget;
+    const errors = validateRequest(form, category);
+    const [firstError] = Object.keys(errors);
+    setError(null);
+    setFieldErrors(errors);
+    if (firstError) {
+      form.elements.namedItem(firstError).focus();
+      return;
+    }
+
+    const submittedFields = Object.fromEntries(new FormData(form));
+    const data = { category, ...submittedFields };
     for (const key of numericFields) {
       if (Object.hasOwn(data, key)) data[key] = numericValue(data[key]);
     }
     setSaving(true);
-    setError(null);
     try {
       let result;
       if (card) {
@@ -132,59 +211,75 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
       }
       onSaved(result);
     } catch (failure) {
-      setError(failure);
+      const field = failure.payload?.field;
+      const control = field && form.elements.namedItem(field);
+      if (control && control.value === submittedFields[field]) {
+        setFieldErrors({ [field]: failure.message });
+        control.focus();
+      } else {
+        setError(failure);
+      }
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <>
+    <div className="shell work-page">
       <Intro title={card ? `Редактирование заявки №${card.id}` : 'Новая заявка'}
         description={card ? 'Проверьте параметры перед отправкой на согласование.' : 'Укажите потребность подразделения и отправьте заявку на согласование.'}>
-        {card ? <a className="intro-link" href={`#requests/${card.id}`}>Вернуться в карточку</a> : (
-          <button className="secondary" type="button" onClick={loadExample} disabled={saving}>Загрузить пример</button>
+        {card ? <a className="secondary button-link" href={`#requests/${card.id}`}>
+          <ArrowLeft size={17} aria-hidden="true" /> Вернуться в карточку
+        </a> : (
+          <motion.button className="secondary" type="button" onClick={loadExample} disabled={saving} whileTap={{ scale: .98 }}>
+            <WandSparkles size={16} aria-hidden="true" /> Загрузить пример
+          </motion.button>
         )}
       </Intro>
-      <div className="shell">
+      <div className="request-editor">
         {card ? <p className="form-category">{categories.find(([key]) => key === category)?.[1]}</p> : (
           <div className="category" role="group" aria-label="Категория заявки">
-          {categories.map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={category === value}
-              onClick={() => changeCategory(value)}
-              disabled={saving}
-            >
-              {label}
-            </button>
-          ))}
+          {categories.map(([value, label]) => {
+            const Icon = categoryIcons[value];
+            return (
+              <button key={value} type="button" aria-pressed={category === value}
+                onClick={() => changeCategory(value)} disabled={saving}>
+                {category === value && <motion.span className="category-selection" layoutId="category-selection" />}
+                <Icon size={18} aria-hidden="true" /> {label}
+              </button>
+            );
+          })}
           </div>
         )}
         <div className="workspace">
-          <form id="request-form" onSubmit={saveRequest}>
+          <form id="request-form" onSubmit={saveRequest} noValidate>
             <div className="section">
               <h2>Потребность</h2>
-              <div className="fields two">
-                <label>Подразделение<input value={card?.department ?? user.department} readOnly /></label>
-                <label>
-                  Год планирования
-                  <input {...bind('year')} type="number" min="2000" max="2100" step="1" required />
-                </label>
+              <div className="required-guide">
+                <p><span className="required-mark" aria-hidden="true">* </span>Поля со звёздочкой обязательны.</p>
+                <div aria-live="polite">
+                  {Object.keys(fieldErrors).length > 0 && <p className="form-message error">Проверьте выделенные поля.</p>}
+                </div>
               </div>
-              <label>Что нужно<input {...bind('title')} maxLength={120} required /></label>
+              <div className="fields request-context">
+                <Field label="Подразделение" id="request-department" hint="Заполняется автоматически"
+                  value={card?.department ?? user.department} readOnly />
+                <Field label="Контактное лицо" id="request-contact" hint="Из профиля автора"
+                  value={card?.author_name ?? user.name} readOnly />
+                <Field label="Год планирования" {...bind('year')} type="number" min="2000" max="2100" step="1" required />
+              </div>
+              <Field label={titleLabels[category]} {...bind('title')} maxLength={120} required />
             </div>
-            {category === 'vm' ? <VmFields bind={bind} /> : <PurchaseFields category={category} bind={bind} />}
+            <motion.div key={category} className="category-fields"
+              initial={{ opacity: .5, y: 5 }} animate={{ opacity: 1, y: 0 }}>
+              {category === 'vm' ? <VmFields bind={bind} /> : <PurchaseFields category={category} bind={bind} />}
+            </motion.div>
             <div className="section final-section">
-              <label>
-                Обоснование
-                <textarea {...bind('justification')} rows={3} maxLength={1000} required />
-              </label>
+              <Field label="Обоснование" as="textarea" {...bind('justification')} rows={3} maxLength={1000} required />
               <div className="form-footer">
-                <button className="primary" type="submit" value="submit" disabled={saving}>
-                  {card?.status === 'revision' ? 'Подать повторно' : 'Подать заявку'}
-                </button>
+                <motion.button className="primary" type="submit" value="submit" disabled={saving} whileTap={{ scale: .98 }}>
+                  {card?.status === 'revision' ? 'Подать повторно' : 'Подать заявку'} <ArrowRight size={17} aria-hidden="true" />
+                </motion.button>
                 {!card && <button className="secondary" type="submit" value="draft" disabled={saving}>Сохранить черновик</button>}
               </div>
               {saving && <p className="form-message" role="status">Сохраняем…</p>}
@@ -195,6 +290,6 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
           <EstimatePanel category={category} fields={fields} />
         </div>
       </div>
-    </>
+    </div>
   );
 }

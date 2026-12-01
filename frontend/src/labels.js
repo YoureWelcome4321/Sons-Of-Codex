@@ -1,3 +1,5 @@
+import { Layers3, Monitor, Server } from 'lucide-react';
+
 export const categories = [
   ['vm', 'Виртуальные ресурсы'],
   ['equipment', 'Оборудование'],
@@ -5,6 +7,7 @@ export const categories = [
 ];
 
 export const categoryLabels = Object.fromEntries(categories);
+export const categoryIcons = { vm: Server, equipment: Monitor, software: Layers3 };
 export const roleLabels = {
   author: 'Руководитель подразделения',
   owner: 'Владелец ресурса',

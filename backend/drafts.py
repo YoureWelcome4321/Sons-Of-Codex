@@ -14,7 +14,7 @@ def draft_fields(data):
         starts = date_field(data, "starts_on", "Начало проекта")
         ends = date_field(data, "ends_on", "Окончание проекта")
         if ends < starts:
-            raise ValidationError("Окончание проекта должно быть не раньше начала.")
+            raise ValidationError("Окончание проекта должно быть не раньше начала.", field="ends_on")
         details = {**vm_quantities(data), "pool_id": POOL,
                    "starts_on": starts.isoformat(), "ends_on": ends.isoformat()}
     else:
@@ -26,7 +26,7 @@ def draft_fields(data):
         if category == "software":
             action = data.get("software_action")
             if action not in ("purchase", "renew"):
-                raise ValidationError("Выберите закупку или продление.")
+                raise ValidationError("Выберите закупку или продление.", field="software_action")
             details["software_action"] = action
     return category, title, justification, year, details
 

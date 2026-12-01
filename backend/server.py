@@ -84,7 +84,10 @@ class Handler(BaseHTTPRequestHandler):
             with connection(self.server.db_path) as db:
                 response = self.api_response(db, method, url)
         except ValidationError as error:
-            response = (HTTPStatus.UNPROCESSABLE_ENTITY, {'error': str(error)})
+            payload = {'error': str(error)}
+            if error.field:
+                payload['field'] = error.field
+            response = (HTTPStatus.UNPROCESSABLE_ENTITY, payload)
         except ApiError as error:
             response = (error.status, error.payload)
         except sqlite3.OperationalError as error:
