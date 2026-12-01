@@ -54,7 +54,7 @@ body, h1, h2, h3, p, fieldset { margin: 0; }
 .masthead { background: #fff; border-bottom: 1px solid var(--line); }
 .masthead-inner, .brand, .form-footer { display: flex; align-items: center; }
 .masthead-inner { min-height: 68px; justify-content: space-between; gap: 12px; }
-.brand { gap: 11px; font: 500 1.075rem/1 var(--display-font); }
+.brand { gap: 11px; color: var(--text); font: 500 1.075rem/1 var(--display-font); text-decoration: none; }
 .brand-mark {
   position: relative;
   width: 31px;
@@ -79,6 +79,8 @@ body, h1, h2, h3, p, fieldset { margin: 0; }
   min-height: 42px;
   color: var(--text);
   font-size: .875rem;
+  border: 0;
+  padding-inline: 5px;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -151,6 +153,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   border: 1px solid var(--line);
   border-radius: var(--card-radius);
   color: var(--text);
+  text-align: left;
   text-decoration: none;
 }
 .role-card:hover, .role-card:focus-visible {
@@ -169,15 +172,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   transform: rotate(45deg);
   content: "";
 }
-.role-name, .role-preview h2 { font: 500 1.125rem/1.3 var(--display-font); }
+.role-name { font: 500 1.125rem/1.3 var(--display-font); }
 .role-description { grid-column: 1; color: var(--muted); }
-.role-preview {
-  margin-block: 24px 42px;
-  padding: 18px var(--inset);
-  border: 1px solid var(--line);
-  border-radius: var(--card-radius);
-}
-.role-preview p { margin-top: 7px; color: var(--muted); }
 
 .category {
   display: flex;
@@ -304,10 +300,80 @@ th { color: var(--muted); font-weight: 500; }
   .intro p { max-width: 37ch; }
   .intro .secondary { margin-top: 13px; }
   .role-grid { gap: 10px; padding-block-start: 16px; }
-  .role-preview { margin-block-start: 16px; }
   .category { margin-bottom: 14px; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   input, select, textarea { font-size: 1rem; }
+}
+
+.session-controls, .app-nav, .page-heading { display: flex; align-items: center; gap: 14px; }
+.session-controls { color: var(--muted); font-size: .875rem; }
+.app-nav { gap: 24px; }
+.app-nav a { padding-block: 10px 11px; border-bottom: 2px solid transparent; color: var(--text); text-decoration: none; }
+.app-nav a[aria-current], .app-nav a:hover { color: var(--error); border-bottom-color: var(--red); }
+.work-page { padding-block: 26px 42px; }
+.page-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: 20px; }
+.page-heading h1 { font-size: clamp(2rem, 4vw, 2.5rem); }
+.page-heading h1:focus, .intro h1:focus { outline: none; }
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 8px 16px;
+  border: 1px solid var(--action);
+  border-radius: var(--control-radius);
+  text-decoration: none;
+}
+.intro-link { display: inline-block; margin-top: 12px; color: var(--error); }
+.form-category { margin-block: 18px 12px; font-weight: 500; }
+.subtle, .table-note { color: var(--muted); }
+.error { color: var(--error); }
+.panel { min-width: 0; padding: 16px var(--inset); border: 1px solid var(--line); border-radius: var(--card-radius); }
+.panel h2 { font: 500 1.15rem/1.25 var(--display-font); overflow-wrap: anywhere; }
+.login-panel { display: grid; width: min(100%, 520px); gap: 12px; }
+.load-error { display: grid; justify-items: start; gap: 10px; }
+
+.table-wrap { padding: 0; }
+.data-table { font-size: .9375rem; }
+.data-table th, .data-table td { padding: 12px 14px; text-align: left; vertical-align: middle; white-space: normal; }
+.data-table thead th { border-top: 0; color: var(--muted); background: var(--surface); }
+.data-table thead th:first-child { border-top-left-radius: var(--card-radius); }
+.data-table thead th:last-child { border-top-right-radius: var(--card-radius); }
+.data-table a { color: var(--text); font-weight: 500; overflow-wrap: anywhere; text-underline-offset: 3px; }
+.data-table a:hover { color: var(--error); }
+.table-note { display: block; margin-top: 3px; font-size: .875rem; }
+.status-tag { display: inline-block; padding: 4px 8px; border-radius: var(--control-radius); color: #30343e; background: var(--surface); font-size: .875rem; font-weight: 500; }
+.status-revision, .status-rejected, .status-cancelled { color: var(--error); background: var(--error-bg); }
+.status-approved, .status-fulfilled, .status-closed { color: #216040; background: #e8f4ec; }
+
+.request-columns { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(255px, 1fr); align-items: start; gap: 16px; }
+.panel-stack, .info-panel, .action-form { display: grid; align-content: start; gap: 11px; min-width: 0; }
+.detail-list { display: grid; gap: 6px; margin: 0; }
+.detail-list > div { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 1fr); gap: 9px; }
+.detail-list dt { color: var(--muted); }
+.detail-list dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.detail-list + .detail-list { border-top: 1px solid var(--line); padding-top: 10px; }
+.timeline, .availability-list { margin: 0; padding-left: 20px; }
+.timeline li { margin-bottom: 9px; padding-left: 2px; overflow-wrap: anywhere; }
+.timeline li .status-tag { margin: 0 0 3px 8px; }
+.timeline .subtle { font-size: .875rem; }
+.revision-history { border-top: 1px solid var(--line); padding-top: 9px; }
+.revision-history h3 { font-size: 1rem; }
+.revision-history summary { margin-block: 7px; cursor: pointer; }
+.action-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 720px) {
+  .session-controls > span { display: none; }
+  .session-controls { gap: 6px; }
+  .request-columns { grid-template-columns: minmax(0, 1fr); }
+  .request-columns.action-first > aside { grid-row: 1; }
+  .data-table, .data-table tbody, .data-table tr { display: block; }
+  .data-table thead { clip-path: inset(50%); position: absolute; width: 1px; height: 1px; overflow: hidden; }
+  .data-table tbody > tr + tr { border-top: 1px solid var(--line); }
+  .data-table tbody th, .data-table td { display: block; border: 0; padding: 4px 12px; }
+  .data-table tbody th { padding-top: 12px; }
+  .data-table td:last-child { padding-bottom: 12px; }
+  .data-table td::before { content: attr(data-label) ' · '; color: var(--muted); }
 }
 
 @media (max-width: 560px) {

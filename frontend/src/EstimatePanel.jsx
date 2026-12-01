@@ -50,7 +50,7 @@ function VmEstimate({ year, vcpu, ram_gb, hdd_gb }) {
   if (quote) {
     total = quote.total_kopecks === null ? 'Тариф не задан' : currency.format(quote.total_kopecks / 100);
     availability = shortage.length
-      ? 'Запрос превышает свободный остаток.'
+      ? 'Заявку можно подать. Согласование и утверждение доступны после устранения дефицита.'
       : 'Свободно ' + lines.map((line) => line.available + ' ' + line.label).join(' / ');
     tariffLabel = tariff
       ? 'Ставки из опросника на ' + tariff.planning_year + ' год'

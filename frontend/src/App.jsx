@@ -1,251 +1,73 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
-import EstimatePanel from './EstimatePanel.jsx';
-import { numericValue, postJson } from './api.js';
-import briefCubes from './assets/brief-cubes.webp';
+import Intro from './Intro.jsx';
+import RequestForm from './RequestForm.jsx';
+import { RequestList, RequestRoute } from './Requests.jsx';
+import { fetchJson, postJson } from './api.js';
+import { roleLabels } from './labels.js';
+import useApi from './useApi.js';
 
-const roles = [
-  {
-    id: 'requester',
-    title: 'Руководитель подразделения',
-    description: 'Создаёт заявки от подразделения и принимает результат.',
-  },
-  {
-    id: 'resource-owner',
-    title: 'Владелец ресурса',
-    description: 'Проверяет доступность ресурсов и согласует заявки.',
-    queueTitle: 'Заявки на согласование',
-  },
-  {
-    id: 'approver',
-    title: 'Утверждающий',
-    description: 'Принимает окончательное решение по согласованным заявкам.',
-    queueTitle: 'Заявки на утверждение',
-  },
-  {
-    id: 'executor',
-    title: 'Исполнитель ИТ',
-    description: 'Берёт утверждённые заявки в работу и фиксирует результат.',
-    queueTitle: 'Заявки на исполнение',
-  },
-];
-
-const categories = [
-  ['vm', 'Виртуальные ресурсы'],
-  ['equipment', 'Оборудование'],
-  ['software', 'ПО'],
-];
-const numericFields = ['year', 'vcpu', 'ram_gb', 'hdd_gb', 'quantity', 'quarter'];
-const examples = {
-  vm: {
-    year: '2027', title: 'ВМ для тестового стенда', vcpu: '4', ram_gb: '16', hdd_gb: '100',
-    starts_on: '2027-02-01', ends_on: '2027-06-30',
-    justification: 'Развернуть тестовое окружение для команды разработки.',
-  },
-  equipment: {
-    year: '2027', title: 'Дополнительный монитор', quantity: '2', quarter: '2',
-    recipients: '', justification: 'Оснастить два рабочих места для тестирования интерфейсов.',
-  },
-  software: {
-    year: '2027', title: 'Лицензии редактора диаграмм', quantity: '3', quarter: '1',
-    software_action: 'renew', recipients: '', justification: 'Продлить доступ для аналитиков проекта.',
-  },
+const roleDescriptions = {
+  owner: 'Согласование и возврат на доработку',
+  approver: 'Утверждение заявок и резервирование ВМ',
+  executor: 'Исполнение заявок и фиксация выдачи',
 };
-const initialFields = { ...examples.vm, quantity: '', quarter: '1', recipients: '', software_action: 'purchase' };
 
-function VmFields({ bind }) {
-  return (
-    <fieldset className="section">
-      <legend>Ресурсы и сроки</legend>
-      <div className="fields three">
-        <label>vCPU, шт.<input {...bind('vcpu')} type="number" min="0" max="1000000" step="1" required /></label>
-        <label>RAM, ГБ<input {...bind('ram_gb')} type="number" min="0" max="1000000" step="1" required /></label>
-        <label>HDD, ГБ<input {...bind('hdd_gb')} type="number" min="0" max="1000000" step="1" required /></label>
-      </div>
-      <div className="fields two">
-        <label>Начало проекта<input {...bind('starts_on')} type="date" required /></label>
-        <label>Окончание проекта<input {...bind('ends_on')} type="date" required /></label>
-      </div>
-    </fieldset>
-  );
-}
+function Login({ onLogin }) {
+  const accounts = useApi('/api/demo-accounts');
+  const [selected, setSelected] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
-function PurchaseFields({ category, bind }) {
-  return (
-    <fieldset className="section">
-      <legend>Параметры закупки</legend>
-      <div className="fields two">
-        <label>
-          Количество, шт.
-          <input {...bind('quantity')} type="number" min="1" max="100000" step="1" required />
-        </label>
-        <label>
-          Квартал
-          <select {...bind('quarter')} required>
-            <option value="1">I квартал</option>
-            <option value="2">II квартал</option>
-            <option value="3">III квартал</option>
-            <option value="4">IV квартал</option>
-          </select>
-        </label>
-      </div>
-      {category === 'software' && (
-        <label>
-          Вид запроса
-          <select {...bind('software_action')}>
-            <option value="purchase">Закупка</option>
-            <option value="renew">Продление</option>
-          </select>
-        </label>
-      )}
-      <label>
-        Получатели <small>При необходимости</small>
-        <textarea {...bind('recipients')} rows={2} maxLength={1000} />
-      </label>
-    </fieldset>
-  );
-}
-
-function Intro({ title, description, children }) {
-  return (
-    <section className="intro" aria-labelledby="page-title">
-      <div className="shell intro-inner">
-        <img className="intro-art" src={briefCubes} alt="" width={679} height={720} />
-        <div className="intro-copy">
-          <h1 id="page-title" tabIndex={-1}>{title}</h1>
-          <p>{description}</p>
-          {children}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function RolePicker() {
-  return (
-    <>
-      <Intro title="Выберите роль" description="Личный кабинет для планирования ИТ-потребностей." />
-      <nav className="shell role-grid" aria-label="Демонстрационные роли">
-        {roles.map(({ id, title, description }) => (
-          <a className="role-card" key={id} href={'#' + id}>
-            <span className="role-name">{title}</span>
-            <span className="role-description">{description}</span>
-          </a>
-        ))}
-      </nav>
-    </>
-  );
-}
-
-function RolePreview({ role }) {
-  return (
-    <>
-      <Intro title={role.title} description={role.description} />
-      <div className="shell">
-        <section className="role-preview" aria-labelledby="queue-title">
-          <h2 id="queue-title">{role.queueTitle}</h2>
-          <p>Очередь появится на втором чекпоинте.</p>
-        </section>
-      </div>
-    </>
-  );
-}
-
-function RequestForm() {
-  const [category, setCategory] = useState('vm');
-  const [fields, setFields] = useState(initialFields);
-  const [save, setSave] = useState(null);
-  const saving = save?.status === 'saving';
-
-  function bind(name) {
-    return {
-      name,
-      value: fields[name],
-      onChange: (event) => {
-        const value = event.currentTarget.value;
-        setFields((current) => ({ ...current, [name]: value }));
-      },
-    };
-  }
-
-  function changeCategory(value) {
-    setCategory(value);
-    setSave(null);
-  }
-
-  function loadExample() {
-    setFields((current) => ({ ...current, ...examples[category] }));
-    setSave(null);
-  }
-
-  async function saveDraft(event) {
+  async function signIn(event) {
     event.preventDefault();
-    if (saving) return;
-
-    const data = { category, ...Object.fromEntries(new FormData(event.currentTarget)) };
-    for (const key of numericFields) {
-      if (Object.hasOwn(data, key)) data[key] = numericValue(data[key]);
-    }
-    setSave({ status: 'saving', message: 'Сохраняем…' });
+    if (busy) return;
+    const password = new FormData(event.currentTarget).get('password');
+    setBusy(true);
+    setError('');
     try {
-      const draft = await postJson('/api/drafts', data);
-      setSave({ status: 'saved', message: 'Черновик №' + draft.id + ' сохранён.' });
-    } catch (error) {
-      setSave({ status: 'error', message: error.message });
+      const { user } = await postJson('/api/session', { user_id: selected.id, password });
+      onLogin(user);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <>
-      <Intro title="Новая заявка" description="Укажите потребность подразделения и сохраните черновик.">
-        <button className="secondary" type="button" onClick={loadExample} disabled={saving}>
-          Загрузить пример
-        </button>
-      </Intro>
-      <div className="shell">
-        <div className="category" role="group" aria-label="Категория заявки">
-          {categories.map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={category === value}
-              onClick={() => changeCategory(value)}
-              disabled={saving}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="workspace">
-          <form id="request-form" onSubmit={saveDraft}>
-            <div className="section">
-              <h2>Потребность</h2>
-              <div className="fields two">
-                <label>Подразделение<input value="Дирекция разработки" readOnly /></label>
-                <label>
-                  Год планирования
-                  <input {...bind('year')} type="number" min="2000" max="2100" step="1" required />
-                </label>
-              </div>
-              <label>Что нужно<input {...bind('title')} maxLength={120} required /></label>
-            </div>
-            {category === 'vm' ? <VmFields bind={bind} /> : <PurchaseFields category={category} bind={bind} />}
-            <div className="section final-section">
-              <label>
-                Обоснование
-                <textarea {...bind('justification')} rows={3} maxLength={1000} required />
-              </label>
-              <div className="form-footer">
-                <button className="primary" type="submit" disabled={saving}>Сохранить черновик</button>
-                <p className={save?.status === 'error' ? 'form-message error' : 'form-message'} role="status">
-                  {save?.message}
-                </p>
-              </div>
+      <Intro title="Вход в ИТ-заявки" description="Выберите тестового пользователя." />
+      {selected ? (
+        <div className="shell work-page">
+          <form className="panel login-panel" onSubmit={signIn}>
+            <h2>{roleLabels[selected.roles[0]]}</h2>
+            <p>{selected.name} · {selected.department}</p>
+            <label>Пароль<input name="password" type="password" autoComplete="current-password" autoFocus required maxLength={128} /></label>
+            <p className="subtle">Пароль для демо — <code>demo2027</code></p>
+            {error && <p className="error" role="alert">{error}</p>}
+            <div className="form-footer">
+              <button className="primary" disabled={busy}>Войти</button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => { setSelected(null); setError(''); }}>
+                Выбрать другого пользователя
+              </button>
             </div>
           </form>
-          <EstimatePanel category={category} fields={fields} />
         </div>
-      </div>
+      ) : (
+        <div className="shell">
+          {accounts.loading && <p className="work-page" role="status">Загружаем тестовых пользователей…</p>}
+          {accounts.error && <div className="work-page"><p role="alert">{accounts.error.message}</p><button onClick={accounts.reload}>Повторить</button></div>}
+          {accounts.data && <div className="role-grid" role="group" aria-label="Тестовые пользователи">
+            {accounts.data.accounts.map((account) => (
+              <button className="role-card" key={account.id} onClick={() => setSelected(account)}>
+                <span className="role-name">{roleLabels[account.roles[0]]}</span>
+                <span className="role-description">{roleDescriptions[account.roles[0]] ?? account.department}</span>
+              </button>
+            ))}
+          </div>}
+        </div>
+      )}
     </>
   );
 }
@@ -259,27 +81,79 @@ function getHash() {
   return window.location.hash;
 }
 
+function home(user) {
+  return user.roles.includes('author') ? '#mine' : '#assigned';
+}
+
 export default function App() {
   const hash = useSyncExternalStore(subscribeToHash, getHash);
-  const role = roles.find(({ id }) => '#' + id === hash);
+  const session = useApi('/api/session');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const user = session.data?.user;
 
   useEffect(() => {
     if (hash) document.getElementById('page-title')?.focus();
   }, [hash]);
 
-  let screen = <RolePicker />;
-  if (role) {
-    screen = role.id === 'requester' ? <RequestForm /> : <RolePreview role={role} />;
+  function onLogin(profile) {
+    setError('');
+    session.receive({ user: profile });
+    window.location.hash = home(profile);
+  }
+
+  async function switchUser() {
+    setBusy(true);
+    setError('');
+    try {
+      await fetchJson('/api/session', { method: 'DELETE' });
+      session.receive({ user: null });
+      window.location.hash = '';
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  let screen;
+  if (session.loading) {
+    screen = <div className="shell work-page" role="status">Загружаем сессию…</div>;
+  } else if (session.error && session.error.status !== 401) {
+    screen = <div className="shell work-page"><p role="alert">{session.error.message}</p><button onClick={session.reload}>Повторить</button></div>;
+  } else if (!user) {
+    screen = <Login onLogin={onLogin} />;
+  } else if (hash === '#new' && user.roles.includes('author')) {
+    screen = <RequestForm user={user} onSaved={(card) => { window.location.hash = `#requests/${card.id}`; }} />;
+  } else if (/^#requests\/\d+(?:\/edit)?$/.test(hash)) {
+    const [, id, edit] = hash.split('/');
+    screen = <RequestRoute key={id} id={id} user={user} editing={Boolean(edit)} />;
+  } else {
+    const view = ['#mine', '#assigned', '#history'].includes(hash) ? hash.slice(1) : home(user).slice(1);
+    screen = <RequestList key={view} view={view} />;
   }
 
   return (
     <>
       <header className="masthead">
         <div className="shell masthead-inner">
-          <span className="brand"><span className="brand-mark" aria-hidden="true" />ИТ-заявки</span>
-          {role ? <a className="role-switch" href="#roles">Сменить роль</a> : <span className="demo-meta">Демо первого дня</span>}
+          <a className="brand" href={user ? home(user) : '#'}><span className="brand-mark" aria-hidden="true" />ИТ-заявки</a>
+          {user ? <div className="session-controls">
+            <span>{user.name} · {user.roles.map((role) => roleLabels[role]).join(' · ')}</span>
+            <button type="button" className="role-switch" onClick={switchUser} disabled={busy}>Сменить пользователя</button>
+          </div> : <span className="demo-meta">Демонстрационный стенд</span>}
         </div>
+        {user && <nav className="shell app-nav" aria-label="Заявки">
+          {user.roles.includes('author') ? <>
+            <a href="#mine" aria-current={hash === '#mine' ? 'page' : undefined}>Мои заявки</a>
+            <a href="#new" aria-current={hash === '#new' ? 'page' : undefined}>Новая заявка</a>
+          </> : <>
+            <a href="#assigned" aria-current={hash === '#assigned' ? 'page' : undefined}>На мне</a>
+            <a href="#history" aria-current={hash === '#history' ? 'page' : undefined}>Участвовал</a>
+          </>}
+        </nav>}
       </header>
+      {error && <p className="shell error" role="alert">{error}</p>}
       <main>{screen}</main>
     </>
   );
