@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, WandSparkles } from 'lucide-react';
 
 import EstimatePanel from './EstimatePanel.jsx';
 import Intro from './Intro.jsx';
+import RevisionComment from './RevisionComment.jsx';
 import { Field, validateFields } from './FormFields.jsx';
 import { numericValue, postJson } from './api.js';
 import { categories, categoryIcons } from './labels.js';
@@ -99,18 +100,21 @@ function PurchaseFields({ category, bind, exception, procurementLocked }) {
   );
 }
 
-export default function RequestForm({ user, card, onSaved, onReload }) {
+export default function RequestForm({ user, card, revisionComment, onSaved, onReload }) {
   const [category, setCategory] = useState(card?.category ?? 'vm');
-  const [fieldsByCategory, setFieldsByCategory] = useState(() => {
+  const [savedFields] = useState(() => {
     const last = card?.revisions[0];
-    if (!last) return {};
+    if (!last) return null;
     const details = Object.fromEntries(Object.entries(last.category_data).map(([key, value]) => [key, String(value)]));
-    return {
-      [card.category]: { ...initialFields, ...details, title: last.title, justification: last.justification, year: String(last.planning_year) },
-    };
+    return { ...initialFields, ...details, title: last.title, justification: last.justification, year: String(last.planning_year) };
   });
+  const [fieldsByCategory, setFieldsByCategory] = useState(() => savedFields ? { [category]: savedFields } : {});
   const fields = fieldsByCategory[category] ?? initialFields;
-  const procurementLocked = category !== 'vm' && card?.status === 'revision';
+  const isRevision = card?.status === 'revision';
+  const unchangedRevision = isRevision && Object.entries(savedFields).every(([name, value]) => (
+    numericFields.includes(name) ? numericValue(fields[name]) === numericValue(value) : fields[name].trim() === value.trim()
+  ));
+  const procurementLocked = category !== 'vm' && isRevision;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [fieldErrors, setFieldErrors] = useState({});
@@ -160,7 +164,7 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
 
   async function saveRequest(event) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || unchangedRevision) return;
 
     const form = event.currentTarget;
     const errors = validateRequest(form, category);
@@ -183,7 +187,7 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
       let result;
       if (card) {
         result = await postJson(`/api/requests/${card.id}/actions`, {
-          action: card.status === 'revision' ? 'resubmit' : 'submit',
+          action: isRevision ? 'resubmit' : 'submit',
           expected_version: card.row_version,
           fields: data,
         });
@@ -233,7 +237,8 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
           })}
           </div>
         )}
-        <div className="workspace">
+        <div className={`workspace${revisionComment ? ' workspace--revision' : ''}`}>
+          {revisionComment && <RevisionComment event={revisionComment} />}
           <form id="request-form" onSubmit={saveRequest} noValidate>
             <div className="section">
               <h2>Потребность</h2>
@@ -262,11 +267,17 @@ export default function RequestForm({ user, card, onSaved, onReload }) {
             <div className="section final-section">
               <Field label="Обоснование" as="textarea" {...bind('justification')} rows={3} maxLength={1000} required />
               <div className="form-footer">
-                <motion.button className="primary" type="submit" value="submit" disabled={saving} whileTap={{ scale: .98 }}>
-                  {card?.status === 'revision' ? 'Подать повторно' : 'Подать заявку'} <ArrowRight size={17} aria-hidden="true" />
+                <motion.button className="primary" type="submit" value="submit" disabled={saving || unchangedRevision}
+                  aria-describedby={unchangedRevision ? 'resubmission-hint' : undefined} whileTap={{ scale: .98 }}>
+                  {isRevision ? 'Подать повторно' : 'Подать заявку'} <ArrowRight size={17} aria-hidden="true" />
                 </motion.button>
                 {!card && <button className="secondary" type="submit" value="draft" disabled={saving}>Сохранить черновик</button>}
               </div>
+              {isRevision && <div aria-live="polite">
+                {unchangedRevision && <p id="resubmission-hint" className="form-message subtle">
+                  Измените хотя бы одно поле заявки перед повторной подачей.
+                </p>}
+              </div>}
               {saving && <p className="form-message" role="status">Сохраняем…</p>}
               {error && <p className="form-message error" role="alert">{error.message}</p>}
               {error?.payload?.stale && <button type="button" onClick={onReload}>Обновить карточку</button>}

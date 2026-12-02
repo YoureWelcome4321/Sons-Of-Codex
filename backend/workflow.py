@@ -7,9 +7,9 @@ from .resources import availability, estimate, vm_quantities
 from .validation import ValidationError, date_field, integer, text
 
 RESPONSIBLE_ROLES = {
-    'review': 'owner', 'approval': 'approver', 'approved': 'executor', 'in_progress': 'executor',
+    'review': 'owner', 'approval': 'approver', 'approved': 'executor', 'in_progress': 'executor', 'fulfilled': 'executor',
 }
-AUTHOR_STATES = ('draft', 'revision', 'fulfilled')
+AUTHOR_STATES = ('draft', 'revision')
 TRANSITIONS = {
     'draft': {'submit': ('review', 'author'), 'cancel': ('cancelled', 'author')},
     'revision': {'resubmit': ('review', 'author'), 'cancel': ('cancelled', 'author')},
@@ -19,7 +19,7 @@ TRANSITIONS = {
                  'reject': ('rejected', 'approver'), 'cancel': ('cancelled', 'author')},
     'approved': {'start': ('in_progress', 'executor'), 'cancel': ('cancelled', 'approver')},
     'in_progress': {'fulfill': ('fulfilled', 'executor')},
-    'fulfilled': {'close': ('closed', 'author')},
+    'fulfilled': {'close': ('closed', 'author', 'executor')},
 }
 EXCEPTION_APPROVAL = {
     'approve_exception': ('approved', 'approver'),
@@ -80,9 +80,12 @@ def visible_request(db, request_id, user):
     return row, assignments
 
 
-def can_act(row, user, assignments, role):
-    actor = row['author_id'] if role == 'author' else assignments.get(role)
-    return role in user['roles'] and actor == user['id']
+def can_act(row, user, assignments, *roles):
+    for role in roles:
+        actor = row['author_id'] if role == 'author' else assignments.get(role)
+        if role in user['roles'] and actor == user['id']:
+            return True
+    return False
 
 
 def available_commands(row):
@@ -94,8 +97,8 @@ def available_commands(row):
 def read_request(db, request_id, user):
     row, assignments = visible_request(db, request_id, user)
     card = {key: row[key] for key in SUMMARY_FIELDS}
-    card['actions'] = [action for action, (_, role) in available_commands(row).items()
-                       if can_act(row, user, assignments, role)]
+    card['actions'] = [action for action, (_, *roles) in available_commands(row).items()
+                       if can_act(row, user, assignments, *roles)]
     card['revisions'] = [dict(revision, category_data=json.loads(revision['category_data']))
                          for revision in db.execute(
         '''SELECT v.*, u.name AS author_name, t.period AS tariff_period FROM request_revisions v
@@ -103,9 +106,13 @@ def read_request(db, request_id, user):
            WHERE v.request_id = ? ORDER BY v.revision DESC''', (request_id,))]
     events = db.execute(
         '''SELECT e.id, e.revision, e.action, e.from_status, e.to_status, e.comment, e.created_at,
-                  u.name AS actor_name FROM request_events e JOIN users u ON u.id = e.actor_id
-           WHERE e.request_id = ? ORDER BY e.id DESC''', (request_id,))
-    card['events'] = [dict(event, actor_role=event_role(event)) for event in events]
+                  e.actor_id = ? AS by_author, u.name AS actor_name FROM request_events e JOIN users u ON u.id = e.actor_id
+           WHERE e.request_id = ? ORDER BY e.id DESC''', (row['author_id'], request_id))
+    card['events'] = []
+    for record in events:
+        event = dict(record)
+        event['actor_role'] = event_role(event, event.pop('by_author'))
+        card['events'].append(event)
     fact = db.execute('''SELECT f.*, u.name AS actor_name FROM fulfillments f
                          JOIN users u ON u.id = f.actor_id WHERE f.request_id = ?''', (request_id,)).fetchone()
     card['fulfillment'] = dict(fact, category_data=json.loads(fact['category_data'])) if fact else None
@@ -116,11 +123,13 @@ def read_request(db, request_id, user):
     return card
 
 
-def event_role(event):
+def event_role(event, by_author):
     if event['action'] == 'created':
         return 'author'
     if event['action'] == 'approve_exception':
         return 'approver'
+    if event['action'] == 'close':
+        return 'author' if by_author else 'executor'
     return TRANSITIONS.get(event['from_status'], {}).get(event['action'], (None, None))[1]
 
 
@@ -157,6 +166,9 @@ def submit_revision(db, row, data, action, saved_details):
                                'justification': row['justification'], 'year': row['planning_year']})
     else:
         raise ValidationError('Передайте исправленные поля заявки.')
+
+    if action == 'resubmit' and fields == previous:
+        raise ValidationError('Измените хотя бы одно поле заявки перед повторной подачей.')
 
     _, _, _, year, details = fields
     is_exception = details.get('procurement_type') == 'exception'
@@ -226,8 +238,8 @@ def transition(db, request_id, user, data):
     command = available_commands(row).get(action)
     if command is None:
         raise ApiError(409, 'Действие недоступно в текущем статусе.')
-    target, role = command
-    if not can_act(row, user, assignments, role):
+    target, *roles = command
+    if not can_act(row, user, assignments, *roles):
         raise ApiError(403, 'У этого пользователя нет прав на действие.')
 
     details = json.loads(row['category_data'])

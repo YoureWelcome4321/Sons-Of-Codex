@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Plus, RefreshCw, UserRound 
 import Intro from './Intro.jsx';
 import { Field, validateFields } from './FormFields.jsx';
 import RequestForm from './RequestForm.jsx';
+import RevisionComment from './RevisionComment.jsx';
 import { numericValue, postJson } from './api.js';
 import { actionLabels, categoryIcons, categoryLabels, eventLabels, price, resources, roleLabels, statusLabels } from './labels.js';
 import useApi from './useApi.js';
@@ -160,17 +161,12 @@ function Revision({ category, data }) {
   ]} />;
 }
 
-function Fulfillment({ category, fact }) {
-  return (
-    <section className="panel info-panel">
-      <h2>Факт исполнения</h2>
-      <Details items={[
-        ['Исполнитель', fact.actor_name], ['Дата', dateLabel(fact.delivered_on)],
-        ...quantities(category).map(([key, label]) => [label, fact.category_data[key]]),
-        ...(fact.itsm_reference ? [['Номер задачи ITSM', fact.itsm_reference]] : []),
-      ]} />
-    </section>
-  );
+function FulfillmentDetails({ category, fact }) {
+  return <Details items={[
+    ['Исполнитель', fact.actor_name], ['Дата выдачи', dateLabel(fact.delivered_on)],
+    ...quantities(category).map(([key, label]) => [label, fact.category_data[key]]),
+    ...(fact.itsm_reference ? [['Номер задачи ITSM', fact.itsm_reference]] : []),
+  ]} />;
 }
 
 function Availability({ lines }) {
@@ -281,7 +277,7 @@ function ActionForm({ action, card, busy, error, onClearError, onCancel, onConfi
   );
 }
 
-function Actions({ card, onSaved, onReload, heading }) {
+function Actions({ card, onSaved, onReload, heading, children }) {
   const [selected, setSelected] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -307,13 +303,16 @@ function Actions({ card, onSaved, onReload, heading }) {
   return (
     <section className="panel info-panel actions-panel">
       <h2>{heading ?? 'Действия по заявке'}</h2>
+      {children}
       {selected ? <ActionForm key={selected} action={selected} card={card} busy={busy} onConfirm={send}
         error={fieldError} onClearError={() => setError(null)}
         onCancel={() => { setSelected(null); setError(null); }} /> : (
         <div className="action-buttons">
           {card.actions.map((action) => {
             if (action === 'submit' || action === 'resubmit') {
-              return <a key={action} className="primary button-link" href={`#requests/${card.id}/edit`}>{actionLabels[action]}</a>;
+              return <a key={action} className="primary button-link" href={`#requests/${card.id}/edit`}>
+                {action === 'resubmit' ? 'Редактировать заявку' : actionLabels[action]}
+              </a>;
             }
             const requiresInput = commentActions.includes(action) || action === 'fulfill';
             return <button key={action} className={commentActions.includes(action) ? 'secondary' : 'primary'} disabled={busy}
@@ -333,7 +332,11 @@ export function RequestRoute({ id, user, role, editing }) {
   const state = useApi(`/api/requests/${id}`);
   const card = state.data;
   const allowEdit = card?.actions.some((action) => action === 'submit' || action === 'resubmit');
-  const hasActionsOrAvailability = Boolean(card?.actions.length || card?.availability.length);
+  const canClose = card?.actions.includes('close');
+  const revisionComment = card?.status === 'revision'
+    ? card.events.find((event) => event.action === 'return' && event.revision === card.revisions[0].revision && event.comment)
+    : null;
+  const hasSidebar = Boolean(card?.actions.length || card?.availability.length || revisionComment);
   const backHref = user.roles.includes('author') ? '#mine' : '#assigned';
   const workspace = workspaces[role];
 
@@ -343,7 +346,8 @@ export function RequestRoute({ id, user, role, editing }) {
   }
 
   if (editing && allowEdit) {
-    return <RequestForm key={card.row_version} user={user} card={card} onSaved={done} onReload={state.reload} />;
+    return <RequestForm key={card.row_version} user={user} card={card} revisionComment={revisionComment}
+      onSaved={done} onReload={state.reload} />;
   }
   return (
     <section className="shell work-page" aria-labelledby="page-title">
@@ -360,9 +364,11 @@ export function RequestRoute({ id, user, role, editing }) {
           <div className="request-heading-aside">
             <img className="request-heading-art" src={workspace.art} alt="" width={124} height={124} />
             <div className="request-heading-meta">
-              <motion.div key={card.status} role="status" initial={{ opacity: .4, y: 4 }} animate={{ opacity: 1, y: 0 }}>
-                <Status value={card.status} exception={card.is_exception} />
-              </motion.div>
+              <div role="status">
+                <motion.div key={card.status} initial={{ opacity: .4, y: 4 }} animate={{ opacity: 1, y: 0 }}>
+                  <Status value={card.status} exception={card.is_exception} />
+                </motion.div>
+              </div>
               {card.responsible_name && <div className="responsible">
                 <span className="session-avatar"><UserRound size={16} aria-hidden="true" /></span>
                 <span><small>Ответственный</small><strong>{card.responsible_name}</strong></span>
@@ -374,7 +380,7 @@ export function RequestRoute({ id, user, role, editing }) {
       {!card ? <LoadState state={state} /> : <>
         <RequestProgress status={card.status} exception={card.is_exception} />
         {editing && <p className="panel subtle" role="status">Редактирование недоступно в текущем статусе.</p>}
-        <div className={`request-columns${hasActionsOrAvailability ? ' action-first' : ''}`}>
+        <div className={`request-columns${hasSidebar ? ' action-first' : ''}`}>
           <div className="panel-stack">
             <section className="panel info-panel">
               <h2>Параметры заявки</h2>
@@ -383,14 +389,21 @@ export function RequestRoute({ id, user, role, editing }) {
               ]} />
               <Revision category={card.category} data={card.revisions[0]} />
             </section>
-            {card.fulfillment && <Fulfillment category={card.category} fact={card.fulfillment} />}
-            {hasActionsOrAvailability && <History card={card} />}
+            {card.fulfillment && !canClose && <section className="panel info-panel">
+              <h2>Факт исполнения</h2>
+              <FulfillmentDetails category={card.category} fact={card.fulfillment} />
+            </section>}
+            {hasSidebar && <History card={card} />}
           </div>
-          <aside className="panel-stack" aria-label={hasActionsOrAvailability ? 'Управление заявкой' : 'История'}>
-            {hasActionsOrAvailability ? <>
+          <aside className="panel-stack" aria-label={hasSidebar ? 'Управление заявкой' : 'История'}>
+            {hasSidebar ? <>
               <Actions key={card.row_version} card={card} onSaved={done} onReload={state.reload}
-                heading={role === 'approver' && card.is_exception && card.status === 'approval'
-                  ? 'Решение по исключению' : workspace.actionTitle} />
+                heading={canClose ? 'Факт исполнения'
+                  : role === 'approver' && card.is_exception && card.status === 'approval'
+                    ? 'Решение по исключению' : workspace.actionTitle}>
+                {canClose && card.fulfillment && <FulfillmentDetails category={card.category} fact={card.fulfillment} />}
+              </Actions>
+              {revisionComment && <RevisionComment event={revisionComment} />}
               {card.availability.length > 0 && <Availability lines={card.availability} />}
             </> : <History card={card} />}
           </aside>

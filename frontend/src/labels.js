@@ -23,7 +23,7 @@ export const actionLabels = {
   submit: 'Подать заявку', resubmit: 'Подать повторно', agree: 'Согласовать', approve: 'Утвердить',
   approve_exception: 'Одобрить исключение',
   return: 'Вернуть на доработку', reject: 'Отклонить', start: 'Взять в работу', fulfill: 'Зафиксировать исполнение',
-  close: 'Подтвердить и закрыть', cancel: 'Отменить заявку',
+  close: 'Закрыть заявку', cancel: 'Отменить заявку',
 };
 export const eventLabels = {
   created: 'Создан черновик', submit: 'Заявка подана', resubmit: 'Заявка подана повторно',

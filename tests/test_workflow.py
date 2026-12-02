@@ -82,13 +82,23 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(stale['stale'])
         self.assertEqual(self.queue('executor'), [draft['id']])
         in_work = self.step(approved, 'start', 'executor')
+        self.assert_api_status(409, self.step, in_work, 'close', 'author')
         with self.assertRaises(ValidationError):
             self.step(in_work, 'fulfill', 'executor', fulfillment={**FACT, 'vcpu': 2})
         done = self.step(in_work, 'fulfill', 'executor', fulfillment=FACT)
         self.assertEqual(done['fulfillment']['itsm_reference'], 'IT-42')
+        self.assertEqual(done['actions'], ['close'])
+        self.assertEqual(self.queue('executor'), [draft['id']])
+        self.assert_api_status(403, self.step, done, 'close', 'owner')
+        self.assert_api_status(404, self.step, done, 'close', 'author-2')
+        self.assertEqual(self.card(draft['id'])['actions'], ['close'])
         closed = self.step(done, 'close', 'author')
         self.assertEqual((closed['status'], closed['responsible_name'], len(closed['events'])), ('closed', None, 7))
         self.assertEqual([event['actor_role'] for event in closed['events'][:3]], ['author', 'executor', 'executor'])
+        self.assertEqual(self.queue('executor'), [])
+        self.assertEqual(self.queue('executor', 'history'), [draft['id']])
+        stale = self.assert_api_status(409, self.step, done, 'close', 'executor')
+        self.assertTrue(stale['stale'])
         self.assertEqual(self.card(draft['id'], 'owner')['status'], 'closed')
         with connection(self.path) as db:
             self.assertEqual([line['available'] for line in availability(db, VM)], [20, 48, 400])
@@ -102,8 +112,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(blocked['shortage'][0]['shortage'], 126)
         with self.assertRaises(ValidationError):
             self.step(big, 'return', 'owner', comment='  ')
-        returned = self.step(big, 'return', 'owner', comment='Нужно уменьшить vCPU.')
+        self.step(big, 'return', 'owner', comment='Нужно уменьшить vCPU.')
+        returned = self.card(big['id'])
         self.assertEqual(returned['status'], 'revision')
+        same_fields = {**VM, 'vcpu': 150, 'hdd_gb': 4, 'title': f" {VM['title']} "}
+        with self.assertRaisesRegex(ValidationError, 'Измените хотя бы одно поле'):
+            self.step(returned, 'resubmit', 'author', fields=same_fields)
+        self.assertEqual(self.card(returned['id']), returned)
         resent = self.step(returned, 'resubmit', 'author', fields=VM)
         self.assertEqual(resent['status'], 'review')
         self.assertEqual([v['estimate_kopecks'] for v in resent['revisions']], [425796, 429902])
@@ -141,10 +156,11 @@ class WorkflowTest(unittest.TestCase):
                 self.assertIsNone(card['estimate_kopecks'])
                 for action, actor, fields in (
                     ('agree', 'owner', {}), ('approve', 'approver', {}), ('start', 'executor', {}),
-                    ('fulfill', 'executor', {'fulfillment': {**FACT, 'quantity': 2}}), ('close', 'author', {}),
+                    ('fulfill', 'executor', {'fulfillment': {**FACT, 'quantity': 2}}), ('close', 'executor', {}),
                 ):
                     card = self.step(card, action, actor, **fields)
                 self.assertEqual(card['status'], 'closed')
+                self.assertEqual(card['events'][0]['actor_role'], 'executor')
                 self.assertEqual(card['fulfillment']['category_data'], {'quantity': 2})
         with connection(self.path) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM resource_allocations').fetchone()[0], 0)
